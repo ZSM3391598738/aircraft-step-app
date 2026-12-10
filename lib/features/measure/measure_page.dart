@@ -1,0 +1,541 @@
+import 'dart:math' as math;
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+import '../../core/app_core.dart';
+import '../../core/net/tcp_client.dart';
+import '../../core/proto/frame.dart';
+import '../../core/theme.dart';
+
+/// P2 实时测量页
+class MeasurePage extends StatefulWidget {
+  const MeasurePage({super.key});
+
+  @override
+  State<MeasurePage> createState() => _MeasurePageState();
+}
+
+class _MeasurePageState extends State<MeasurePage> {
+  DateTime _lastBuzz = DateTime.fromMillisecondsSinceEpoch(0);
+  bool _wasNg = false;
+
+  @override
+  void initState() {
+    super.initState();
+    AppCore.i.lastFrame.addListener(_onValueChanged);
+  }
+
+  @override
+  void dispose() {
+    AppCore.i.lastFrame.removeListener(_onValueChanged);
+    super.dispose();
+  }
+
+  /// 超差时震动提醒（现场戴手套、强光下看屏幕不便，震动是最直接的反馈）
+  void _onValueChanged() {
+    final f = AppCore.i.lastFrame.value;
+    if (f?.value == null) return;
+    final ng = f!.value!.abs() > AppCore.i.threshold;
+    if (ng && !_wasNg) {
+      final now = DateTime.now();
+      if (now.difference(_lastBuzz).inMilliseconds > 350) {
+        _lastBuzz = now;
+        HapticFeedback.heavyImpact();
+      }
+    }
+    _wasNg = ng;
+  }
+
+  Future<void> _toggleMeasure() async {
+    final measuring = AppCore.i.measuring.value;
+    AppCore.i.send(measuring ? DeviceCommand.stop() : DeviceCommand.start());
+    HapticFeedback.selectionClick();
+  }
+
+  Future<void> _zero() async {
+    AppCore.i.send(DeviceCommand.zero());
+    AppCore.i.series.value = const <double>[];
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('已下发置零指令')),
+    );
+  }
+
+  Future<void> _editThreshold() async {
+    final ctrl = TextEditingController(
+      text: AppCore.i.threshold.toStringAsFixed(3),
+    );
+    final v = await showDialog<double>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: AppColors.card,
+        title: const Text('报警阈值'),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+          decoration: const InputDecoration(
+            labelText: '允许偏差 ±mm',
+            suffixText: 'mm',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () {
+              final parsed = double.tryParse(ctrl.text.trim());
+              Navigator.pop(ctx, parsed);
+            },
+            child: const Text('确定'),
+          ),
+        ],
+      ),
+    );
+    if (v == null || v <= 0) return;
+    await AppCore.i.saveSettings(
+      newThreshold: v,
+      newHost: AppCore.i.host,
+      newPort: AppCore.i.port,
+      newSsidPrefix: AppCore.i.ssidPrefix,
+    );
+    AppCore.i.send(DeviceCommand.threshold(v));
+    if (!mounted) return;
+    setState(() {});
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('阈值已设为 ±${v.toStringAsFixed(3)} mm')),
+    );
+  }
+
+  Future<void> _finish() async {
+    AppCore.i.send(DeviceCommand.stop());
+    await AppCore.i.endSession();
+    if (!mounted) return;
+    Navigator.of(context).pushReplacementNamed('/records');
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        leading: IconButton(
+          icon: const Icon(Icons.close),
+          tooltip: '结束本次检测',
+          onPressed: _finish,
+        ),
+        title: const Text('实时测量'),
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.list_alt),
+            tooltip: '记录',
+            onPressed: () => Navigator.of(context).pushNamed('/records'),
+          ),
+        ],
+      ),
+      body: Column(
+        children: [
+          _StatusBar(),
+          Expanded(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+              child: Column(
+                children: [
+                  _ValueCard(threshold: AppCore.i.threshold),
+                  const SizedBox(height: 12),
+                  _TrendCard(threshold: AppCore.i.threshold),
+                  const SizedBox(height: 12),
+                  _ControlPanel(
+                    onToggle: _toggleMeasure,
+                    onZero: _zero,
+                    onThreshold: _editThreshold,
+                    onFinish: _finish,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 顶部状态条：连接状态 / 电量 / 设备号
+class _StatusBar extends StatelessWidget {
+  @override
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder<LinkState>(
+      valueListenable: AppCore.i.link,
+      builder: (context, state, _) {
+        final (label, color) = switch (state) {
+          LinkState.connected => ('已连接', AppColors.ok),
+          LinkState.connecting => ('连接中', const Color(0xFFF59E0B)),
+          LinkState.lost => ('已断开，重连中', AppColors.ng),
+          LinkState.failed => ('连接失败', AppColors.ng),
+          LinkState.idle => ('未连接', AppColors.textSub),
+        };
+        return Container(
+          margin: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          decoration: BoxDecoration(
+            color: AppColors.card,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: AppColors.line),
+          ),
+          child: Row(
+            children: [
+              Container(
+                width: 8,
+                height: 8,
+                decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+              ),
+              const SizedBox(width: 8),
+              Text(
+                label,
+                style: TextStyle(fontSize: 13, color: color),
+              ),
+              const SizedBox(width: 16),
+              const Icon(Icons.battery_full, size: 15, color: AppColors.textSub),
+              const SizedBox(width: 4),
+              ValueListenableBuilder<int>(
+                valueListenable: AppCore.i.battery,
+                builder: (_, b, __) => Text(
+                  b < 0 ? '--' : '$b%',
+                  style: const TextStyle(
+                    fontSize: 13,
+                    color: AppColors.textSub,
+                  ),
+                ),
+              ),
+              const Spacer(),
+              ValueListenableBuilder<String>(
+                valueListenable: AppCore.i.deviceSn,
+                builder: (_, sn, __) => Text(
+                  sn.isEmpty ? '未握手' : sn,
+                  style: const TextStyle(
+                    fontSize: 12,
+                    color: AppColors.textSub,
+                    fontFamily: 'monospace',
+                  ),
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// 主数值显示
+class _ValueCard extends StatelessWidget {
+  final double threshold;
+  const _ValueCard({required this.threshold});
+
+  @override
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder<DeviceFrame?>(
+      valueListenable: AppCore.i.lastFrame,
+      builder: (context, frame, _) {
+        final v = frame?.value;
+        final has = v != null;
+        final ng = has && v.abs() > threshold;
+        final color = !has
+            ? AppColors.textSub
+            : (ng ? AppColors.ng : AppColors.ok);
+        final text = has
+            ? '${v >= 0 ? '+' : ''}${v.toStringAsFixed(3)}'
+            : '--.---';
+
+        return AnimatedContainer(
+          duration: const Duration(milliseconds: 150),
+          width: double.infinity,
+          padding: const EdgeInsets.symmetric(vertical: 26, horizontal: 20),
+          decoration: BoxDecoration(
+            color: ng ? AppColors.ng.withOpacity(0.12) : AppColors.card,
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(
+              color: ng ? AppColors.ng : AppColors.line,
+              width: ng ? 1.5 : 1,
+            ),
+          ),
+          child: Column(
+            children: [
+              Text(
+                has ? (ng ? '超差' : '合格') : '等待数据',
+                style: TextStyle(
+                  fontSize: 14,
+                  color: has ? color : AppColors.textSub,
+                  letterSpacing: 2,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                crossAxisAlignment: CrossAxisAlignment.baseline,
+                textBaseline: TextBaseline.alphabetic,
+                children: [
+                  Text(
+                    text,
+                    style: TextStyle(
+                      fontSize: 62,
+                      fontWeight: FontWeight.w700,
+                      color: color,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Text(
+                    'mm',
+                    style: TextStyle(fontSize: 18, color: color),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 4),
+              Text(
+                '阈值 ±${threshold.toStringAsFixed(3)} mm',
+                style: const TextStyle(
+                  fontSize: 12,
+                  color: AppColors.textSub,
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// 趋势曲线
+class _TrendCard extends StatelessWidget {
+  final double threshold;
+  const _TrendCard({required this.threshold});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      height: 200,
+      padding: const EdgeInsets.fromLTRB(12, 12, 12, 8),
+      decoration: BoxDecoration(
+        color: AppColors.card,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: AppColors.line),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            '最近 60 点趋势',
+            style: TextStyle(fontSize: 13, color: AppColors.textSub),
+          ),
+          const SizedBox(height: 8),
+          Expanded(
+            child: ValueListenableBuilder<List<double>>(
+              valueListenable: AppCore.i.series,
+              builder: (context, data, _) => CustomPaint(
+                painter: _TrendPainter(data: data, threshold: threshold),
+                size: Size.infinite,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _TrendPainter extends CustomPainter {
+  final List<double> data;
+  final double threshold;
+
+  _TrendPainter({required this.data, required this.threshold});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final grid = Paint()
+      ..color = AppColors.line
+      ..strokeWidth = 0.6;
+    final dash = Paint()
+      ..color = AppColors.ng.withOpacity(0.75)
+      ..strokeWidth = 1;
+    final zeroLine = Paint()
+      ..color = AppColors.textSub.withOpacity(0.45)
+      ..strokeWidth = 1;
+
+    // 纵轴范围：保证阈值线始终在可视区内
+    double maxAbs = threshold * 1.6;
+    for (final d in data) {
+      maxAbs = math.max(maxAbs, d.abs() * 1.15);
+    }
+    if (maxAbs < 0.05) maxAbs = 0.05;
+
+    final midY = size.height / 2;
+    final scaleY = (size.height / 2) / maxAbs;
+
+    // 横向网格
+    for (var i = 0; i <= 4; i++) {
+      final y = size.height * i / 4;
+      canvas.drawLine(Offset(0, y), Offset(size.width, y), grid);
+    }
+
+    // 零线
+    canvas.drawLine(Offset(0, midY), Offset(size.width, midY), zeroLine);
+
+    // 上下阈值虚线
+    _drawDashedH(canvas, midY - threshold * scaleY, size.width, dash);
+    _drawDashedH(canvas, midY + threshold * scaleY, size.width, dash);
+
+    if (data.length < 2) return;
+
+    // 折线
+    final stepX = size.width / 59;
+    final path = Path();
+    for (var i = 0; i < data.length; i++) {
+      final x = i * stepX;
+      final y = midY - data[i] * scaleY;
+      if (i == 0) {
+        path.moveTo(x, y);
+      } else {
+        path.lineTo(x, y);
+      }
+    }
+    canvas.drawPath(
+      path,
+      Paint()
+        ..color = AppColors.accent
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2
+        ..strokeJoin = StrokeJoin.round,
+    );
+
+    // 最新点高亮
+    final lastX = (data.length - 1) * stepX;
+    final lastY = midY - data.last * scaleY;
+    canvas.drawCircle(
+      Offset(lastX, lastY),
+      3.5,
+      Paint()..color = data.last.abs() > threshold ? AppColors.ng : AppColors.ok,
+    );
+  }
+
+  void _drawDashedH(Canvas canvas, double y, double width, Paint paint) {
+    const dashLen = 5.0;
+    const gapLen = 5.0;
+    var x = 0.0;
+    while (x < width) {
+      canvas.drawLine(Offset(x, y), Offset(math.min(x + dashLen, width), y), paint);
+      x += dashLen + gapLen;
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _TrendPainter old) =>
+      old.data != data || old.threshold != threshold;
+}
+
+/// 控制按钮区
+class _ControlPanel extends StatelessWidget {
+  final VoidCallback onToggle;
+  final VoidCallback onZero;
+  final VoidCallback onThreshold;
+  final VoidCallback onFinish;
+
+  const _ControlPanel({
+    required this.onToggle,
+    required this.onZero,
+    required this.onThreshold,
+    required this.onFinish,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      children: [
+        ValueListenableBuilder<bool>(
+          valueListenable: AppCore.i.measuring,
+          builder: (context, measuring, _) => SizedBox(
+            height: 68,
+            width: double.infinity,
+            child: FilledButton.icon(
+              onPressed: onToggle,
+              style: FilledButton.styleFrom(
+                backgroundColor:
+                    measuring ? AppColors.ng : AppColors.ok,
+                foregroundColor: Colors.white,
+              ),
+              icon: Icon(measuring ? Icons.pause : Icons.play_arrow),
+              label: Text(
+                measuring ? '停止测量' : '开始测量',
+                style: const TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(height: 10),
+        Row(
+          children: [
+            Expanded(
+              child: SizedBox(
+                height: 56,
+                child: OutlinedButton.icon(
+                  onPressed: onZero,
+                  icon: const Icon(Icons.adjust, size: 20),
+                  label: const Text('置零'),
+                ),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: SizedBox(
+                height: 56,
+                child: OutlinedButton.icon(
+                  onPressed: onThreshold,
+                  icon: const Icon(Icons.tune, size: 20),
+                  label: const Text('设阈值'),
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        Row(
+          children: [
+            ValueListenableBuilder<int>(
+              valueListenable: AppCore.i.savedCount,
+              builder: (_, n, __) => Text(
+                '已记录 $n 条',
+                style: const TextStyle(
+                  fontSize: 13,
+                  color: AppColors.textSub,
+                ),
+              ),
+            ),
+            const SizedBox(width: 12),
+            ValueListenableBuilder<int>(
+              valueListenable: AppCore.i.ngCount,
+              builder: (_, n, __) => Text(
+                '超差 $n',
+                style: TextStyle(
+                  fontSize: 13,
+                  color: n > 0 ? AppColors.ng : AppColors.textSub,
+                ),
+              ),
+            ),
+            const Spacer(),
+            TextButton.icon(
+              onPressed: onFinish,
+              icon: const Icon(Icons.description_outlined, size: 18),
+              label: const Text('结束并出报告'),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+}

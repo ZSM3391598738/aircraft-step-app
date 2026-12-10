@@ -1,0 +1,280 @@
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:flutter/services.dart' show rootBundle;
+import 'package:intl/intl.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:pdf/pdf.dart';
+import 'package:pdf/widgets.dart' as pw;
+import 'package:printing/printing.dart';
+import 'package:share_plus/share_plus.dart';
+
+import '../../data/models.dart';
+
+/// 报告生成：PDF / CSV / 系统打印
+///
+/// 中文显示说明：
+/// PDF 内置字体不含中文，必须加载中文字体。
+/// 优先读取 assets/fonts/NotoSansSC-Regular.ttf（离线可用）；
+/// 若资源不存在，退回在线字体（需联网）。
+class ReportService {
+  static pw.Font? _cachedFont;
+
+  static Future<pw.Font> _font() async {
+    if (_cachedFont != null) return _cachedFont!;
+    try {
+      final data = await rootBundle.load('assets/fonts/NotoSansSC-Regular.ttf');
+      _cachedFont = pw.Font.ttf(data);
+    } catch (_) {
+      _cachedFont = await PdfGoogleFonts.notoSansSCRegular();
+    }
+    return _cachedFont!;
+  }
+
+  /// 生成 A4 检测报告
+  static Future<Uint8List> buildPdf({
+    required MeasurementSession session,
+    required List<MeasurementRecord> records,
+    required SessionSummary summary,
+  }) async {
+    final font = await _font();
+    final doc = pw.Document();
+    final df = DateFormat('yyyy-MM-dd HH:mm:ss');
+    final tf = DateFormat('MM-dd HH:mm:ss');
+    final nf = NumberFormat('0.000');
+
+    String signed(double v) => '${v >= 0 ? '+' : ''}${nf.format(v)}';
+
+    doc.addPage(
+      pw.MultiPage(
+        pageFormat: PdfPageFormat.a4,
+        margin: const pw.EdgeInsets.fromLTRB(36, 36, 36, 30),
+        theme: pw.ThemeData.withFont(base: font, bold: font),
+        footer: (ctx) => pw.Container(
+          alignment: pw.Alignment.centerRight,
+          margin: const pw.EdgeInsets.only(top: 8),
+          child: pw.Text(
+            '第 ${ctx.pageNumber} / ${ctx.pagesCount} 页',
+            style: const pw.TextStyle(fontSize: 8, color: PdfColors.grey600),
+          ),
+        ),
+        build: (ctx) => [
+          pw.Center(
+            child: pw.Text(
+              '飞机蒙皮连接件阶差检测报告',
+              style: pw.TextStyle(fontSize: 18, fontWeight: pw.FontWeight.bold),
+            ),
+          ),
+          pw.SizedBox(height: 4),
+          pw.Center(
+            child: pw.Text(
+              '智能 AI 阶差检测仪 · 手机端生成',
+              style: const pw.TextStyle(fontSize: 9, color: PdfColors.grey700),
+            ),
+          ),
+          pw.SizedBox(height: 14),
+
+          // 基本信息
+          pw.Table(
+            border: pw.TableBorder.all(color: PdfColors.grey400, width: 0.5),
+            columnWidths: const {
+              0: pw.FlexColumnWidth(1.1),
+              1: pw.FlexColumnWidth(1.9),
+              2: pw.FlexColumnWidth(1.1),
+              3: pw.FlexColumnWidth(1.9),
+            },
+            children: [
+              _infoRow('工件编号', session.workOrder, '操作者', session.operator),
+              _infoRow(
+                '检测时间',
+                df.format(session.startedAt),
+                '设备序列号',
+                session.deviceSn.isEmpty ? '—' : session.deviceSn,
+              ),
+              _infoRow(
+                '固件版本',
+                session.firmware.isEmpty ? '—' : session.firmware,
+                '判定阈值',
+                '±${nf.format(session.threshold)} mm',
+              ),
+              _infoRow(
+                '记录点数',
+                '${summary.total}',
+                '总体结论',
+                summary.passed ? '合格' : '不合格',
+              ),
+            ],
+          ),
+
+          pw.SizedBox(height: 14),
+
+          // 汇总
+          pw.Container(
+            padding: const pw.EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+            decoration: pw.BoxDecoration(
+              color: PdfColors.grey100,
+              border: pw.Border.all(color: PdfColors.grey400, width: 0.5),
+            ),
+            child: pw.Row(
+              mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+              children: [
+                pw.Text('总点数 ${summary.total}',
+                    style: const pw.TextStyle(fontSize: 9)),
+                pw.Text('合格 ${summary.okCount}',
+                    style: const pw.TextStyle(fontSize: 9)),
+                pw.Text('超差 ${summary.ngCount}',
+                    style: pw.TextStyle(
+                      fontSize: 9,
+                      color: summary.ngCount > 0
+                          ? PdfColors.red800
+                          : PdfColors.black,
+                    )),
+                pw.Text('最大值 ${signed(summary.maxValue)} mm',
+                    style: const pw.TextStyle(fontSize: 9)),
+                pw.Text('最小值 ${signed(summary.minValue)} mm',
+                    style: const pw.TextStyle(fontSize: 9)),
+              ],
+            ),
+          ),
+
+          pw.SizedBox(height: 10),
+
+          // 明细表
+          pw.TableHelper.fromTextArray(
+            border: pw.TableBorder.all(color: PdfColors.grey400, width: 0.5),
+            headerDecoration:
+                const pw.BoxDecoration(color: PdfColors.grey300),
+            headerStyle: pw.TextStyle(
+              fontSize: 9,
+              fontWeight: pw.FontWeight.bold,
+            ),
+            cellStyle: const pw.TextStyle(fontSize: 8.5),
+            cellAlignment: pw.Alignment.center,
+            cellAlignments: {
+              0: pw.Alignment.center,
+              1: pw.Alignment.center,
+              2: pw.Alignment.centerRight,
+              3: pw.Alignment.center,
+            },
+            columnWidths: const {
+              0: pw.FlexColumnWidth(0.9),
+              1: pw.FlexColumnWidth(2.2),
+              2: pw.FlexColumnWidth(1.6),
+              3: pw.FlexColumnWidth(1.2),
+            },
+            headers: ['序号', '时间', '测量值 (mm)', '判定'],
+            data: records
+                .map((r) => [
+                      '${r.seq}',
+                      tf.format(r.ts),
+                      signed(r.value),
+                      r.isNg ? '超差' : '合格',
+                    ])
+                .toList(),
+          ),
+
+          pw.SizedBox(height: 22),
+
+          // 签字栏
+          pw.Row(
+            mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+            children: [
+              pw.Text('检验员签字：________________',
+                  style: const pw.TextStyle(fontSize: 10)),
+              pw.Text('审核：________________',
+                  style: const pw.TextStyle(fontSize: 10)),
+              pw.Text('日期：________________',
+                  style: const pw.TextStyle(fontSize: 10)),
+            ],
+          ),
+          pw.SizedBox(height: 10),
+          pw.Text(
+            '本报告由检测仪手机端自动生成，数据未经人工修改。',
+            style: const pw.TextStyle(fontSize: 8, color: PdfColors.grey600),
+          ),
+        ],
+      ),
+    );
+
+    return doc.save();
+  }
+
+  static pw.TableRow _infoRow(
+    String k1,
+    String v1,
+    String k2,
+    String v2,
+  ) {
+    final keyStyle = pw.TextStyle(fontSize: 9, fontWeight: pw.FontWeight.bold);
+    final valStyle = const pw.TextStyle(fontSize: 9);
+    pw.Widget cell(String text, pw.TextStyle style, {bool center = false}) =>
+        pw.Padding(
+          padding: const pw.EdgeInsets.symmetric(horizontal: 6, vertical: 5),
+          child: pw.Text(
+            text,
+            style: style,
+            textAlign: center ? pw.TextAlign.center : pw.TextAlign.left,
+          ),
+        );
+    return pw.TableRow(
+      children: [
+        cell(k1, keyStyle, center: true),
+        cell(v1, valStyle),
+        cell(k2, keyStyle, center: true),
+        cell(v2, valStyle),
+      ],
+    );
+  }
+
+  /// 调用系统打印面板（可选择 WiFi 打印机或另存为 PDF）
+  static Future<void> printPdf(Uint8List bytes, String jobName) async {
+    await Printing.layoutPdf(
+      name: jobName,
+      onLayout: (_) async => bytes,
+    );
+  }
+
+  /// 分享 / 保存 PDF（微信、邮件、文件管理器均可选）
+  static Future<void> sharePdf(Uint8List bytes, String fileName) async {
+    await Printing.sharePdf(bytes: bytes, filename: fileName);
+  }
+
+  /// 导出 CSV 并调起系统分享
+  static Future<void> exportCsv({
+    required MeasurementSession session,
+    required List<MeasurementRecord> records,
+    required SessionSummary summary,
+  }) async {
+    final df = DateFormat('yyyy-MM-dd HH:mm:ss');
+    final buf = StringBuffer();
+    buf.writeln('飞机蒙皮连接件阶差检测报告');
+    buf.writeln('工件编号,${session.workOrder}');
+    buf.writeln('操作者,${session.operator}');
+    buf.writeln('设备序列号,${session.deviceSn}');
+    buf.writeln('固件版本,${session.firmware}');
+    buf.writeln('检测时间,${df.format(session.startedAt)}');
+    buf.writeln('判定阈值(mm),±${session.threshold.toStringAsFixed(3)}');
+    buf.writeln(
+        '汇总,总点数${summary.total},合格${summary.okCount},超差${summary.ngCount}');
+    buf.writeln('最大值(mm),${summary.maxValue.toStringAsFixed(3)}');
+    buf.writeln('最小值(mm),${summary.minValue.toStringAsFixed(3)}');
+    buf.writeln('总体结论,${summary.passed ? "合格" : "不合格"}');
+    buf.writeln('');
+    buf.writeln('序号,时间,测量值(mm),判定');
+    for (final r in records) {
+      buf.writeln(
+        '${r.seq},${df.format(r.ts)},${r.value.toStringAsFixed(3)},'
+        '${r.isNg ? "超差" : "合格"}',
+      );
+    }
+
+    final dir = await getTemporaryDirectory();
+    final file = File('${dir.path}/阶差检测_${session.workOrder}.csv');
+    await file.writeAsString(buf.toString(), flush: true);
+
+    await Share.shareXFiles(
+      [XFile(file.path)],
+      subject: '阶差检测报告',
+    );
+  }
+}

@@ -1,0 +1,11 @@
+把中文字体文件放在本目录，文件名必须是：
+
+    NotoSansSC-Regular.ttf
+
+下载地址（任选其一，选 Regular 字重）：
+https://fonts.google.com/noto/specimen/Noto+Sans+SC
+https://github.com/googlefonts/noto-cjk/releases
+
+为什么必须放：
+PDF 内置字体不含中文字形，不放这个文件，报告里的中文会变成空白方块。
+文件约 10-16 MB，只影响 APK 体积，不影响运行速度。
