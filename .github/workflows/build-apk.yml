@@ -8,6 +8,20 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: 检查中文字体
+        run: |
+          F=assets/fonts/NotoSansSC-Regular.ttf
+          if [ ! -f "$F" ]; then
+            echo "::error::缺少中文字体 $F，PDF 中文会变方块"
+            exit 1
+          fi
+          SZ=$(stat -c%s "$F")
+          echo "字体大小: $SZ 字节"
+          if [ "$SZ" -lt 200000 ]; then
+            echo "::error::字体文件异常，仅 $SZ 字节"
+            exit 1
+          fi
+
       - uses: actions/setup-java@v4
         with:
           distribution: zulu
