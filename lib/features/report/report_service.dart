@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -15,17 +16,31 @@ import '../../data/models.dart';
 ///
 /// 中文显示说明：
 /// PDF 内置字体不含中文，必须加载中文字体。
-/// 优先读取 assets/fonts/NotoSansSC-Regular.ttf（离线可用）；
-/// 若资源不存在，退回在线字体（需联网）。
+/// 正式包依赖 assets/fonts/NotoSansSC-Regular.ttf（离线可用）。
+/// 该文件为 Noto Sans SC Regular 子集化版本：覆盖 GBK 全集（21893 字）
+/// + ASCII + 常用符号，体积约 7.3MB。
+/// 若资源缺失会退回在线字体，现场无网则失败，因此发布前必须确认该文件已打包。
 class ReportService {
+  static const String _fontAsset = 'assets/fonts/NotoSansSC-Regular.ttf';
+
+  /// 字体文件正常应在 7MB 量级，低于此值说明打包异常
+  static const int _fontMinBytes = 200000;
+
   static pw.Font? _cachedFont;
 
   static Future<pw.Font> _font() async {
     if (_cachedFont != null) return _cachedFont!;
     try {
-      final data = await rootBundle.load('assets/fonts/NotoSansSC-Regular.ttf');
+      final data = await rootBundle.load(_fontAsset);
+      if (data.lengthInBytes < _fontMinBytes) {
+        throw StateError(
+          '字体资源异常，仅 ${data.lengthInBytes} 字节，可能未正确打包',
+        );
+      }
       _cachedFont = pw.Font.ttf(data);
     } catch (_) {
+      // 兜底：走在线字体（需联网）。车间无网时此处会失败，
+      // 所以正式发布必须保证本地字体已打进包内。
       _cachedFont = await PdfGoogleFonts.notoSansSCRegular();
     }
     return _cachedFont!;
@@ -240,18 +255,30 @@ class ReportService {
   }
 
   /// 导出 CSV 并调起系统分享
+  ///
+  /// 文件以 UTF-8 BOM 开头：Windows 版 Excel 打开无 BOM 的 UTF-8 CSV
+  /// 会把中文识别成乱码，加上 BOM 后双击即可正常显示。
   static Future<void> exportCsv({
     required MeasurementSession session,
     required List<MeasurementRecord> records,
     required SessionSummary summary,
   }) async {
     final df = DateFormat('yyyy-MM-dd HH:mm:ss');
+
+    /// 字段含逗号/引号/换行时按 CSV 规则加引号，避免列错位
+    String cell(String v) {
+      if (v.contains(',') || v.contains('"') || v.contains('\n')) {
+        return '"${v.replaceAll('"', '""')}"';
+      }
+      return v;
+    }
+
     final buf = StringBuffer();
     buf.writeln('飞机蒙皮连接件阶差检测报告');
-    buf.writeln('工件编号,${session.workOrder}');
-    buf.writeln('操作者,${session.operator}');
-    buf.writeln('设备序列号,${session.deviceSn}');
-    buf.writeln('固件版本,${session.firmware}');
+    buf.writeln('工件编号,${cell(session.workOrder)}');
+    buf.writeln('操作者,${cell(session.operator)}');
+    buf.writeln('设备序列号,${cell(session.deviceSn)}');
+    buf.writeln('固件版本,${cell(session.firmware)}');
     buf.writeln('检测时间,${df.format(session.startedAt)}');
     buf.writeln('判定阈值(mm),±${session.threshold.toStringAsFixed(3)}');
     buf.writeln(
@@ -270,7 +297,12 @@ class ReportService {
 
     final dir = await getTemporaryDirectory();
     final file = File('${dir.path}/阶差检测_${session.workOrder}.csv');
-    await file.writeAsString(buf.toString(), flush: true);
+    // UTF-8 BOM + 正文
+    final bytes = Uint8List.fromList(<int>[
+      0xEF, 0xBB, 0xBF,
+      ...utf8.encode(buf.toString()),
+    ]);
+    await file.writeAsBytes(bytes, flush: true);
 
     await Share.shareXFiles(
       [XFile(file.path)],
