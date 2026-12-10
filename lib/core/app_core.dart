@@ -3,6 +3,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../data/models.dart';
 import '../data/session_repo.dart';
+import 'net/mock_device.dart';
 import 'net/tcp_client.dart';
 import 'net/wifi_binder.dart';
 import 'proto/frame.dart';
@@ -15,6 +16,12 @@ class AppCore {
   static final AppCore i = AppCore._();
 
   final TcpClient tcp = TcpClient();
+
+  /// 演示模式数据源（无真实设备时使用）
+  final MockDevice mock = MockDevice();
+
+  /// 当前是否处于演示模式
+  bool mockMode = false;
 
   final ValueNotifier<LinkState> link = ValueNotifier(LinkState.idle);
   final ValueNotifier<DeviceFrame?> lastFrame = ValueNotifier(null);
@@ -45,8 +52,12 @@ class AppCore {
   void init() {
     if (_inited) return;
     _inited = true;
-    tcp.stateStream.listen((s) => link.value = s);
+    // 演示模式下由 mock 接管链路状态，忽略 TCP 层的状态变化
+    tcp.stateStream.listen((s) {
+      if (!mockMode) link.value = s;
+    });
     tcp.frameStream.listen(_onFrame);
+    mock.stream.listen(_onFrame);
   }
 
   /// 从本地读取上次保存的配置
@@ -156,6 +167,7 @@ class AppCore {
 
   /// 连接设备：先绑定 WiFi，再建 TCP
   Future<String?> connectDevice() async {
+    if (mockMode) await stopMock();
     final info = await WifiBinder.current();
     if (!info.isWifi) {
       return '手机当前没有连接 WiFi，请先连上设备热点 ${ssidPrefix}';
@@ -171,10 +183,40 @@ class AppCore {
     return null;
   }
 
+  /// 进入演示模式：不连任何设备，本地生成数据
+  ///
+  /// 用于无硬件时验证全链路、现场演示和新人培训。
+  /// 设备号固定 DEMO-C3-0000，报告会标注为演示数据。
+  Future<void> startMock() async {
+    await tcp.disconnect();
+    mockMode = true;
+    deviceSn.value = 'DEMO-C3-0000';
+    firmware.value = 'demo-1.0';
+    battery.value = 86;
+    mock.start();
+    link.value = LinkState.connected;
+  }
+
+  Future<void> stopMock() async {
+    mock.stop();
+    mockMode = false;
+    link.value = LinkState.idle;
+  }
+
   Future<void> disconnectDevice() async {
+    if (mockMode) {
+      await stopMock();
+      return;
+    }
     await tcp.disconnect();
     await WifiBinder.unbind();
   }
 
-  void send(String cmd) => tcp.send(cmd);
+  void send(String cmd) {
+    if (mockMode) {
+      mock.handle(cmd);
+      return;
+    }
+    tcp.send(cmd);
+  }
 }

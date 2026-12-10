@@ -136,6 +136,7 @@ class _MeasurePageState extends State<MeasurePage> {
       ),
       body: Column(
         children: [
+          if (AppCore.i.mockMode) const _DemoBanner(),
           _StatusBar(),
           Expanded(
             child: SingleChildScrollView(
@@ -162,6 +163,39 @@ class _MeasurePageState extends State<MeasurePage> {
   }
 }
 
+/// 演示模式提示条
+///
+/// 必须显眼：模拟数据不能被误当成真实检测结果。
+class _DemoBanner extends StatelessWidget {
+  const _DemoBanner();
+
+  @override
+  Widget build(BuildContext context) {
+    const amber = Color(0xFFF59E0B);
+    return Container(
+      margin: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+      decoration: BoxDecoration(
+        color: amber.withOpacity(0.14),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: amber.withOpacity(0.45)),
+      ),
+      child: Row(
+        children: [
+          const Icon(Icons.science_outlined, size: 16, color: amber),
+          const SizedBox(width: 8),
+          const Expanded(
+            child: Text(
+              '演示模式 · 数据为模拟生成，不可用于验收',
+              style: TextStyle(fontSize: 12, color: amber),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 /// 顶部状态条：连接状态 / 电量 / 设备号
 class _StatusBar extends StatelessWidget {
   @override
@@ -169,13 +203,15 @@ class _StatusBar extends StatelessWidget {
     return ValueListenableBuilder<LinkState>(
       valueListenable: AppCore.i.link,
       builder: (context, state, _) {
-        final (label, color) = switch (state) {
-          LinkState.connected => ('已连接', AppColors.ok),
-          LinkState.connecting => ('连接中', const Color(0xFFF59E0B)),
-          LinkState.lost => ('已断开，重连中', AppColors.ng),
-          LinkState.failed => ('连接失败', AppColors.ng),
-          LinkState.idle => ('未连接', AppColors.textSub),
-        };
+        final (label, color) = AppCore.i.mockMode
+            ? ('演示模式', const Color(0xFFF59E0B))
+            : switch (state) {
+                LinkState.connected => ('已连接', AppColors.ok),
+                LinkState.connecting => ('连接中', const Color(0xFFF59E0B)),
+                LinkState.lost => ('已断开，重连中', AppColors.ng),
+                LinkState.failed => ('连接失败', AppColors.ng),
+                LinkState.idle => ('未连接', AppColors.textSub),
+              };
         return Container(
           margin: const EdgeInsets.fromLTRB(16, 0, 16, 8),
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),

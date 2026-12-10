@@ -87,6 +87,31 @@ class ReportService {
               style: const pw.TextStyle(fontSize: 9, color: PdfColors.grey700),
             ),
           ),
+          // 演示数据必须显著标注，防止模拟记录被当成真实检测结果流出
+          if (session.deviceSn.startsWith('DEMO')) ...[
+            pw.SizedBox(height: 10),
+            pw.Container(
+              width: double.infinity,
+              padding:
+                  const pw.EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+              decoration: pw.BoxDecoration(
+                color: PdfColor.fromInt(0xFFFFF3E0),
+                border: pw.Border.all(
+                  color: PdfColor.fromInt(0xFFE65100),
+                  width: 1,
+                ),
+              ),
+              child: pw.Text(
+                '演示数据 · 本报告由模拟数据生成，不可作为验收或交付依据',
+                textAlign: pw.TextAlign.center,
+                style: pw.TextStyle(
+                  fontSize: 10,
+                  color: PdfColor.fromInt(0xFFBF360C),
+                  fontWeight: pw.FontWeight.bold,
+                ),
+              ),
+            ),
+          ],
           pw.SizedBox(height: 14),
 
           // 基本信息

@@ -58,6 +58,18 @@ class _ConnectPageState extends State<ConnectPage> {
     await _askWorkOrderAndEnter();
   }
 
+  /// 演示模式：不连设备，用本地模拟数据跑通全流程
+  Future<void> _onDemo() async {
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    await AppCore.i.startMock();
+    if (!mounted) return;
+    setState(() => _busy = false);
+    await _askWorkOrderAndEnter();
+  }
+
   /// 连上后必须先填工件编号和操作者，否则报告没有追溯信息
   Future<void> _askWorkOrderAndEnter() async {
     final woCtrl = TextEditingController();
@@ -273,6 +285,29 @@ class _ConnectPageState extends State<ConnectPage> {
                         fontWeight: FontWeight.w600,
                       ),
                     ),
+            ),
+          ),
+          const SizedBox(height: 12),
+          SizedBox(
+            height: 52,
+            child: OutlinedButton.icon(
+              onPressed: _busy ? null : _onDemo,
+              icon: const Icon(Icons.science_outlined, size: 20),
+              label: const Text(
+                '演示模式（无需设备）',
+                style: TextStyle(fontSize: 15),
+              ),
+            ),
+          ),
+          const SizedBox(height: 4),
+          const Text(
+            '用模拟数据跑通曲线、报警和报告，便于演示与培训。'
+            '演示记录会标注为「演示数据」，不可用于验收。',
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              fontSize: 12,
+              height: 1.5,
+              color: AppColors.textSub,
             ),
           ),
           const SizedBox(height: 12),
