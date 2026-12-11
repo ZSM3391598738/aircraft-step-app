@@ -1,0 +1,68 @@
+name: Build Windows
+
+on: [push, workflow_dispatch]
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 检查中文字体
+        shell: bash
+        run: |
+          F=assets/fonts/NotoSansSC-Regular.ttf
+          if [ ! -f "$F" ]; then
+            echo "::error::缺少中文字体 $F，PDF 中文会变方块"
+            exit 1
+          fi
+          SZ=$(stat -c%s "$F")
+          echo "字体大小: $SZ 字节"
+          if [ "$SZ" -lt 200000 ]; then
+            echo "::error::字体文件异常，仅 $SZ 字节"
+            exit 1
+          fi
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.24.5'
+          channel: stable
+          cache: true
+
+      - name: 生成 Windows 外壳
+        run: flutter create --platforms=windows --org com.jc --project-name aircraft_step_app .
+
+      - name: 设置窗口标题
+        shell: pwsh
+        run: |
+          $f = 'windows/runner/main.cpp'
+          if (Test-Path $f) {
+            (Get-Content $f -Raw) -replace 'aircraft_step_app', 'Step Detector' |
+              Set-Content $f -NoNewline -Encoding UTF8
+            Write-Host '窗口标题已设置'
+          }
+
+      - name: 拉依赖
+        run: flutter pub get
+
+      - name: 编译 Windows
+        run: flutter build windows --release
+
+      - name: 打包为 zip
+        shell: pwsh
+        run: |
+          $src = 'build/windows/x64/runner/Release'
+          if (-not (Test-Path $src)) {
+            Write-Error "未找到输出目录 $src"
+            exit 1
+          }
+          Get-ChildItem $src | Select-Object Name, Length
+          Compress-Archive -Path "$src/*" -DestinationPath step-detector-windows.zip -Force
+          Get-Item step-detector-windows.zip | Select-Object Name, Length
+
+      - name: 上传产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: step-detector-windows
+          path: step-detector-windows.zip
+          retention-days: 90
