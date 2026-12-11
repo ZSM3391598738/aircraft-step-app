@@ -1,5 +1,5 @@
 name: aircraft_step_app
-description: 飞机蒙皮连接件阶差检测仪 - 安卓手机端
+description: 飞机蒙皮连接件阶差检测仪 - 安卓手机端 / Windows 电脑端
 publish_to: 'none'
 version: 1.0.0+1
 
@@ -11,6 +11,10 @@ dependencies:
     sdk: flutter
   cupertino_icons: ^1.0.8
   sqflite: ^2.3.3
+  # 桌面端（Windows）没有 sqflite 原生插件，必须用 FFI 实现
+  sqflite_common_ffi: ^2.3.3
+  # 为 Windows 打包 sqlite3.dll，否则桌面端一开库就崩
+  sqlite3_flutter_libs: ^0.5.20
   path: ^1.9.0
   path_provider: ^2.1.4
   shared_preferences: ^2.3.2
