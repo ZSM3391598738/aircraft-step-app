@@ -10,6 +10,7 @@ import 'package:pdf/widgets.dart' as pw;
 import 'package:printing/printing.dart';
 import 'package:share_plus/share_plus.dart';
 
+import '../../core/platform_cap.dart';
 import '../../data/models.dart';
 
 /// 报告生成：PDF / CSV / 系统打印
@@ -274,16 +275,54 @@ class ReportService {
     );
   }
 
-  /// 分享 / 保存 PDF（微信、邮件、文件管理器均可选）
-  static Future<void> sharePdf(Uint8List bytes, String fileName) async {
-    await Printing.sharePdf(bytes: bytes, filename: fileName);
+  /// 桌面端：把文件写进「文档/阶差检测报告」目录，返回目录路径
+  ///
+  /// 电脑上没有"分享"这个动作，用户要的是"文件在哪"，
+  /// 所以直接落盘到固定目录并打开资源管理器，比调分享面板实用。
+  static Future<String> _saveToDocuments(
+    Uint8List bytes,
+    String fileName,
+  ) async {
+    final base = await getApplicationDocumentsDirectory();
+    final dir = Directory('${base.path}${Platform.pathSeparator}阶差检测报告');
+    if (!await dir.exists()) {
+      await dir.create(recursive: true);
+    }
+    final file = File('${dir.path}${Platform.pathSeparator}$fileName');
+    await file.writeAsBytes(bytes, flush: true);
+    return dir.path;
   }
 
-  /// 导出 CSV 并调起系统分享
+  /// 打开文件夹（explorer 正常退出也会返回非 0，不能据此判失败）
+  static Future<void> _openFolder(String path) async {
+    if (!PlatformCap.isWindows) return;
+    try {
+      await Process.run('explorer', [path], runInShell: true);
+    } catch (_) {
+      // 打不开文件夹不影响文件已保存这一事实
+    }
+  }
+
+  /// 保存 / 分享 PDF
+  ///
+  /// 手机端走系统分享（微信、邮件、文件管理器）；
+  /// 电脑端存到「文档/阶差检测报告」并打开该目录，返回目录路径供界面提示。
+  static Future<String?> sharePdf(Uint8List bytes, String fileName) async {
+    if (PlatformCap.isWindows) {
+      final dir = await _saveToDocuments(bytes, fileName);
+      await _openFolder(dir);
+      return dir;
+    }
+    await Printing.sharePdf(bytes: bytes, filename: fileName);
+    return null;
+  }
+
+  /// 导出 CSV
   ///
   /// 文件以 UTF-8 BOM 开头：Windows 版 Excel 打开无 BOM 的 UTF-8 CSV
   /// 会把中文识别成乱码，加上 BOM 后双击即可正常显示。
-  static Future<void> exportCsv({
+  /// 电脑端同样落盘到「文档/阶差检测报告」，返回目录路径。
+  static Future<String?> exportCsv({
     required MeasurementSession session,
     required List<MeasurementRecord> records,
     required SessionSummary summary,
@@ -320,18 +359,28 @@ class ReportService {
       );
     }
 
-    final dir = await getTemporaryDirectory();
-    final file = File('${dir.path}/阶差检测_${session.workOrder}.csv');
     // UTF-8 BOM + 正文
     final bytes = Uint8List.fromList(<int>[
       0xEF, 0xBB, 0xBF,
       ...utf8.encode(buf.toString()),
     ]);
+
+    final name = '阶差检测_${session.workOrder}.csv';
+
+    if (PlatformCap.isWindows) {
+      final dir = await _saveToDocuments(bytes, name);
+      await _openFolder(dir);
+      return dir;
+    }
+
+    final tmp = await getTemporaryDirectory();
+    final file = File('${tmp.path}${Platform.pathSeparator}$name');
     await file.writeAsBytes(bytes, flush: true);
 
     await Share.shareXFiles(
       [XFile(file.path)],
       subject: '阶差检测报告',
     );
+    return null;
   }
 }

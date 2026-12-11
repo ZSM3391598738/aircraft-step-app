@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 
 import '../../core/app_core.dart';
 import '../../core/net/tcp_client.dart';
+import '../../core/platform_cap.dart';
 import '../../core/proto/frame.dart';
 import '../../core/theme.dart';
 
@@ -32,6 +33,16 @@ class _MeasurePageState extends State<MeasurePage> {
     super.dispose();
   }
 
+  /// 震动反馈
+  ///
+  /// Windows 没有 HapticFeedback 平台通道，直接调用会抛
+  /// MissingPluginException（不崩溃，但每次超差都刷一条异常日志）。
+  /// 电脑端的等效反馈是界面变红，见 _ValueCard。
+  void _buzz() {
+    if (PlatformCap.isDesktop) return;
+    HapticFeedback.heavyImpact();
+  }
+
   /// 超差时震动提醒（现场戴手套、强光下看屏幕不便，震动是最直接的反馈）
   void _onValueChanged() {
     final f = AppCore.i.lastFrame.value;
@@ -41,7 +52,7 @@ class _MeasurePageState extends State<MeasurePage> {
       final now = DateTime.now();
       if (now.difference(_lastBuzz).inMilliseconds > 350) {
         _lastBuzz = now;
-        HapticFeedback.heavyImpact();
+        _buzz();
       }
     }
     _wasNg = ng;
@@ -50,7 +61,7 @@ class _MeasurePageState extends State<MeasurePage> {
   Future<void> _toggleMeasure() async {
     final measuring = AppCore.i.measuring.value;
     AppCore.i.send(measuring ? DeviceCommand.stop() : DeviceCommand.start());
-    HapticFeedback.selectionClick();
+    if (!PlatformCap.isDesktop) HapticFeedback.selectionClick();
   }
 
   Future<void> _zero() async {

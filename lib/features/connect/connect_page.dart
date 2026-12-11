@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../core/app_core.dart';
 import '../../core/net/wifi_binder.dart';
+import '../../core/platform_cap.dart';
 import '../../core/theme.dart';
 import '../measure/measure_page.dart';
 import '../settings/settings_page.dart';
@@ -133,6 +134,7 @@ class _ConnectPageState extends State<ConnectPage> {
     final ssid = wifi?.ssid ?? '';
     final matched =
         wifi != null && wifi.looksLikeDevice(AppCore.i.ssidPrefix);
+    final desktop = PlatformCap.isWindows;
 
     return Scaffold(
       appBar: AppBar(
@@ -164,13 +166,20 @@ class _ConnectPageState extends State<ConnectPage> {
                 Row(
                   children: [
                     Icon(
-                      matched ? Icons.wifi : Icons.wifi_off,
-                      color: matched ? AppColors.ok : AppColors.ng,
+                      matched
+                          ? Icons.wifi
+                          : (desktop ? Icons.wifi_find : Icons.wifi_off),
+                      color: matched
+                          ? AppColors.ok
+                          : (desktop ? AppColors.textSub : AppColors.ng),
                     ),
                     const SizedBox(width: 10),
-                    const Text(
-                      '当前 WiFi',
-                      style: TextStyle(fontSize: 14, color: AppColors.textSub),
+                    Text(
+                      desktop ? '当前网络' : '当前 WiFi',
+                      style: const TextStyle(
+                        fontSize: 14,
+                        color: AppColors.textSub,
+                      ),
                     ),
                     const Spacer(),
                     TextButton(
@@ -181,7 +190,11 @@ class _ConnectPageState extends State<ConnectPage> {
                 ),
                 const SizedBox(height: 6),
                 Text(
-                  wifi == null ? '读取中…' : (ssid.isEmpty ? '未连接' : ssid),
+                  wifi == null
+                      ? '读取中…'
+                      : (ssid.isEmpty
+                          ? (desktop ? '未检测到无线网络' : '未连接')
+                          : ssid),
                   style: const TextStyle(
                     fontSize: 22,
                     fontWeight: FontWeight.w600,
@@ -191,7 +204,9 @@ class _ConnectPageState extends State<ConnectPage> {
                 Text(
                   matched
                       ? '已连上设备热点，可以建立连接'
-                      : '需要连上热点 ${AppCore.i.ssidPrefix}（2.4G）',
+                      : (desktop
+                          ? '请确认电脑已连上热点 ${AppCore.i.ssidPrefix}（2.4G）'
+                          : '需要连上热点 ${AppCore.i.ssidPrefix}（2.4G）'),
                   style: TextStyle(
                     fontSize: 13,
                     color: matched ? AppColors.ok : AppColors.textSub,
@@ -204,7 +219,9 @@ class _ConnectPageState extends State<ConnectPage> {
                     child: OutlinedButton.icon(
                       onPressed: WifiBinder.openSettings,
                       icon: const Icon(Icons.open_in_new, size: 18),
-                      label: const Text('去系统设置连接 WiFi'),
+                      label: Text(
+                        desktop ? '打开网络设置' : '去系统设置连接 WiFi',
+                      ),
                     ),
                   ),
                 ],

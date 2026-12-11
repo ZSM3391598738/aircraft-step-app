@@ -6,6 +6,7 @@ import '../data/session_repo.dart';
 import 'net/mock_device.dart';
 import 'net/tcp_client.dart';
 import 'net/wifi_binder.dart';
+import 'platform_cap.dart';
 import 'proto/frame.dart';
 
 /// 全局应用状态（单例）
@@ -168,6 +169,18 @@ class AppCore {
   /// 连接设备：先绑定 WiFi，再建 TCP
   Future<String?> connectDevice() async {
     if (mockMode) await stopMock();
+
+    // 电脑端不做热点名校验：
+    // Windows 连上无互联网的热点不会切回其他网络，无需绑定进程网络；
+    // 且 netsh 在部分环境读不到 SSID，强行校验会误拦正常连接。
+    if (PlatformCap.isDesktop) {
+      final ok = await tcp.connect();
+      if (!ok) {
+        return '打不开设备端口 $host:$port。请确认电脑已连上热点 $ssidPrefix，且设备已上电';
+      }
+      return null;
+    }
+
     final info = await WifiBinder.current();
     if (!info.isWifi) {
       return '手机当前没有连接 WiFi，请先连上设备热点 ${ssidPrefix}';

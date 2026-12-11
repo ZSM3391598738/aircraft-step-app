@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
 import '../../core/app_core.dart';
+import '../../core/platform_cap.dart';
 import '../../core/theme.dart';
 import '../../data/models.dart';
 import '../../data/session_repo.dart';
@@ -21,6 +22,13 @@ class _RecordsPageState extends State<RecordsPage> {
   MeasurementSession? _session;
   List<MeasurementRecord> _records = const [];
   SessionSummary _summary = SessionSummary.empty;
+
+  /// 全部历史会话（供切换）
+  List<MeasurementSession> _sessions = const [];
+
+  /// 用户手动选中的历史会话 id；为空表示跟随当前会话
+  int? _selectedSid;
+
   bool _loading = true;
   bool _busy = false;
 
@@ -33,8 +41,11 @@ class _RecordsPageState extends State<RecordsPage> {
   Future<void> _load() async {
     setState(() => _loading = true);
 
-    int? sid = widget.sessionId ?? AppCore.i.sessionId;
-    final sessions = await SessionRepo.listSessions(limit: 100);
+    // 优先看用户选中的历史会话，其次看当前会话，最后退回最新一次。
+    // 没有这条优先级，电脑上就永远只能看到最后一次检测，
+    // 之前保存的记录虽然还在库里，却打不开、也重新导不出报告。
+    int? sid = _selectedSid ?? widget.sessionId ?? AppCore.i.sessionId;
+    final sessions = await SessionRepo.listSessions(limit: 200);
     if (sid == null && sessions.isNotEmpty) sid = sessions.first.id;
 
     if (sid == null) {
@@ -42,6 +53,7 @@ class _RecordsPageState extends State<RecordsPage> {
       setState(() {
         _loading = false;
         _session = null;
+        _sessions = sessions;
       });
       return;
     }
@@ -62,8 +74,107 @@ class _RecordsPageState extends State<RecordsPage> {
       _session = session;
       _records = records;
       _summary = summary;
+      _sessions = sessions;
       _loading = false;
     });
+  }
+
+  /// 切换历史会话
+  ///
+  /// 电脑端一天可能测几十个工件，第二天复检、或客户要求重出一份
+  /// 上周的报告，都得靠这个入口，否则记录存了等于没存。
+  Future<void> _pickSession() async {
+    final sessions = _sessions.isNotEmpty
+        ? _sessions
+        : await SessionRepo.listSessions(limit: 200);
+    if (!mounted) return;
+    if (sessions.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('还没有任何检测记录')),
+      );
+      return;
+    }
+
+    final picked = await showModalBottomSheet<int>(
+      context: context,
+      backgroundColor: AppColors.card,
+      isScrollControlled: true,
+      builder: (ctx) => SafeArea(
+        child: SizedBox(
+          height: MediaQuery.of(ctx).size.height * 0.6,
+          child: Column(
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(18, 16, 18, 10),
+                child: Row(
+                  children: [
+                    const Text(
+                      '历史检测记录',
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const Spacer(),
+                    Text(
+                      '共 ${sessions.length} 次',
+                      style: const TextStyle(
+                        fontSize: 12,
+                        color: AppColors.textSub,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const Divider(height: 1),
+              Expanded(
+                child: ListView.separated(
+                  itemCount: sessions.length,
+                  separatorBuilder: (_, __) => const Divider(height: 1),
+                  itemBuilder: (c, i) {
+                    final s = sessions[i];
+                    final cur = s.id == _session?.id;
+                    final demo = s.deviceSn.startsWith('DEMO');
+                    return ListTile(
+                      dense: true,
+                      selected: cur,
+                      leading: Icon(
+                        demo
+                            ? Icons.science_outlined
+                            : Icons.assignment_outlined,
+                        color: cur ? AppColors.accent : AppColors.textSub,
+                      ),
+                      title: Text(
+                        '工件 ${s.workOrder}',
+                        style: const TextStyle(fontSize: 14),
+                      ),
+                      subtitle: Text(
+                        '${DateFormat('MM-dd HH:mm').format(s.startedAt)}'
+                        ' · ${s.operator}'
+                        '${demo ? ' · 演示' : ''}',
+                        style: const TextStyle(fontSize: 12),
+                      ),
+                      trailing: cur
+                          ? const Icon(
+                              Icons.check,
+                              size: 18,
+                              color: AppColors.accent,
+                            )
+                          : null,
+                      onTap: () => Navigator.pop(ctx, s.id),
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    if (picked == null || picked == _session?.id) return;
+    setState(() => _selectedSid = picked);
+    await _load();
   }
 
   Future<void> _export() async {
@@ -85,14 +196,22 @@ class _RecordsPageState extends State<RecordsPage> {
             ),
             ListTile(
               leading: const Icon(Icons.picture_as_pdf_outlined),
-              title: const Text('保存 / 分享 PDF'),
-              subtitle: const Text('另存到手机，或通过微信、邮件发送'),
+              title: Text(PlatformCap.isWindows ? '保存 PDF' : '保存 / 分享 PDF'),
+              subtitle: Text(
+                PlatformCap.isWindows
+                    ? '保存到「文档/阶差检测报告」并打开该文件夹'
+                    : '另存到手机，或通过微信、邮件发送',
+              ),
               onTap: () => Navigator.pop(ctx, 'pdf'),
             ),
             ListTile(
               leading: const Icon(Icons.table_chart_outlined),
               title: const Text('导出 CSV'),
-              subtitle: const Text('用 Excel 打开做二次统计'),
+              subtitle: Text(
+                PlatformCap.isWindows
+                    ? '保存到同一目录，可直接用 Excel 打开'
+                    : '用 Excel 打开做二次统计',
+              ),
               onTap: () => Navigator.pop(ctx, 'csv'),
             ),
           ],
@@ -108,11 +227,12 @@ class _RecordsPageState extends State<RecordsPage> {
           '阶差检测_${session.workOrder}_${DateFormat('yyyyMMdd_HHmm').format(session.startedAt)}';
 
       if (action == 'csv') {
-        await ReportService.exportCsv(
+        final savedDir = await ReportService.exportCsv(
           session: session,
           records: _records,
           summary: _summary,
         );
+        _toastSaved(savedDir);
       } else {
         final bytes = await ReportService.buildPdf(
           session: session,
@@ -122,7 +242,9 @@ class _RecordsPageState extends State<RecordsPage> {
         if (action == 'print') {
           await ReportService.printPdf(bytes, fileName);
         } else {
-          await ReportService.sharePdf(bytes, '$fileName.pdf');
+          final savedDir =
+              await ReportService.sharePdf(bytes, '$fileName.pdf');
+          _toastSaved(savedDir);
         }
       }
     } catch (e) {
@@ -135,6 +257,14 @@ class _RecordsPageState extends State<RecordsPage> {
     }
   }
 
+  /// 桌面端保存后提示文件位置；手机端走分享面板，无需提示
+  void _toastSaved(String? dir) {
+    if (dir == null || !mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('已保存到 $dir')),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final session = _session;
@@ -144,6 +274,11 @@ class _RecordsPageState extends State<RecordsPage> {
       appBar: AppBar(
         title: const Text('检测记录'),
         actions: [
+          IconButton(
+            icon: const Icon(Icons.history),
+            tooltip: '切换历史记录',
+            onPressed: _pickSession,
+          ),
           IconButton(
             icon: const Icon(Icons.refresh),
             onPressed: _load,
