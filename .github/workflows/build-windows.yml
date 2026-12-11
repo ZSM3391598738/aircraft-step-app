@@ -4,6 +4,10 @@ on: [push, workflow_dispatch]
 
 jobs:
   build:
+    # 必须钉 windows-2022：这台的 VS 是 2022(17.x)，Flutter 3.24 才挑得对
+    # CMake 生成器。windows-latest 已漂到 Flutter 认不出的 VS 版本，
+    # 会回退成 VS2019 生成器，而这台机器上没有 VS2019 → CMake 直接失败。
+    # 注意：升级 Flutter 也解决不了，3.38 之前都只认主版本 17。
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
@@ -12,50 +16,87 @@ jobs:
         shell: bash
         run: |
           F=assets/fonts/NotoSansSC-Regular.ttf
-          if [ ! -f "$F" ]; then
-            echo "::error::缺少中文字体 $F，PDF 中文会变方块"
-            exit 1
-          fi
-          SZ=$(stat -c%s "$F")
-          echo "字体大小: $SZ 字节"
-          if [ "$SZ" -lt 200000 ]; then
-            echo "::error::字体文件异常，仅 $SZ 字节"
-            exit 1
-          fi
+          test -f "$F" || { echo "::error::缺少中文字体 $F"; exit 1; }
+          SZ=$(stat -c%s "$F"); echo "字体大小: $SZ 字节"
+          test "$SZ" -gt 200000 || { echo "::error::字体文件异常"; exit 1; }
 
-      - uses: subosito/flutter-action@v2
-        with:
-          flutter-version: '3.24.5'
-          channel: stable
-          cache: true
+      # 不用 subosito/flutter-action：它在 Windows 上用 unzip 解压，
+      # 而 windows-2022 镜像已不含 unzip，会 exit code 127 直接失败。
+      # 改为自己下官方 zip：7-Zip 优先（镜像自带，快），Expand-Archive 兜底。
+      - name: 安装 Flutter 3.24.5
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zip = "$env:RUNNER_TEMP\flutter.zip"
+          $url = 'https://storage.googleapis.com/flutter_infra_release/releases/stable/windows/flutter_windows_3.24.5-stable.zip'
+          Write-Host "下载 $url"
+          Invoke-WebRequest -Uri $url -OutFile $zip -UseBasicParsing
+          Write-Host ("压缩包: {0:N0} 字节" -f (Get-Item $zip).Length)
+          $7z = 'C:\Program Files\7-Zip\7z.exe'
+          if (Test-Path $7z) {
+            & $7z x $zip -oC:\flutter -y | Select-Object -Last 2
+          } else {
+            Expand-Archive -Path $zip -DestinationPath C:\flutter -Force
+          }
+          if (-not (Test-Path 'C:\flutter\flutter\bin\flutter.bat')) { throw '解压后未找到 flutter.bat' }
+          # ascii 追加：utf8 在 PS5.1 会写 BOM，路径前多出不可见字符就找不到 flutter
+          Out-File -FilePath $env:GITHUB_PATH -Append -Encoding ascii -InputObject 'C:\flutter\flutter\bin'
+          & 'C:\flutter\flutter\bin\flutter.bat' --version
+          if ($LASTEXITCODE -ne 0) { throw "flutter --version 失败: $LASTEXITCODE" }
+          Write-Host '=== Visual Studio ==='
+          $vs = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          if (Test-Path $vs) { & $vs -latest -products * -property displayName }
+          Write-Host '=== CMake ==='
+          cmake --version | Select-Object -First 1
+
+      # 保险丝：即使 VS 版本探测异常，也强制传 VS2022 生成器。失败不阻断。
+      - name: 强制使用 VS2022 生成器
+        shell: bash
+        continue-on-error: true
+        run: |
+          FB=$(command -v flutter)
+          ROOT=$(cd "$(dirname "$FB")/.." && pwd)
+          F="$ROOT/packages/flutter_tools/lib/src/windows/visual_studio.dart"
+          if [ ! -f "$F" ]; then echo "未找到 $F，跳过"; exit 0; fi
+          # 只匹配 => 后半段，不依赖前面 _ 之后的空格数（源码是两个空格）
+          sed -i "s/=> 'Visual Studio 16 2019'/=> 'Visual Studio 17 2022'/" "$F"
+          sed -n '/cmakeGenerator/,/^  }/p' "$F"
+          # 必须删掉旧快照，否则 Flutter 仍用编译好的缓存工具
+          rm -f "$ROOT/bin/cache/flutter_tools.stamp" "$ROOT/bin/cache/flutter_tools.snapshot"
+          flutter --version
 
       - name: 生成 Windows 外壳
-        run: flutter create --platforms=windows --org com.jc --project-name aircraft_step_app .
+        shell: pwsh
+        run: |
+          flutter create --platforms=windows --org com.jc --project-name aircraft_step_app .
+          if ($LASTEXITCODE -ne 0) { throw "flutter create 失败: $LASTEXITCODE" }
 
       - name: 设置窗口标题
         shell: pwsh
         run: |
           $f = 'windows/runner/main.cpp'
           if (Test-Path $f) {
-            (Get-Content $f -Raw) -replace 'aircraft_step_app', 'Step Detector' |
-              Set-Content $f -NoNewline -Encoding UTF8
+            (Get-Content $f -Raw) -replace 'aircraft_step_app', 'Step Detector' | Set-Content $f -NoNewline -Encoding UTF8
             Write-Host '窗口标题已设置'
           }
 
       - name: 拉依赖
-        run: flutter pub get
+        shell: pwsh
+        run: |
+          flutter pub get
+          if ($LASTEXITCODE -ne 0) { throw "flutter pub get 失败: $LASTEXITCODE" }
 
       - name: 编译 Windows
-        run: flutter build windows --release
+        shell: pwsh
+        run: |
+          flutter build windows --release
+          if ($LASTEXITCODE -ne 0) { throw "flutter build windows 失败: $LASTEXITCODE" }
 
       - name: 打包为 zip
         shell: pwsh
         run: |
           $src = 'build/windows/x64/runner/Release'
-          if (-not (Test-Path $src)) {
-            Write-Error "未找到输出目录 $src"
-            exit 1
-          }
+          if (-not (Test-Path $src)) { throw "未找到输出目录 $src" }
           Get-ChildItem $src | Select-Object Name, Length
           Compress-Archive -Path "$src/*" -DestinationPath step-detector-windows.zip -Force
           Get-Item step-detector-windows.zip | Select-Object Name, Length
