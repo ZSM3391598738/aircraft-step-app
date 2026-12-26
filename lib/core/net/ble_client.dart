@@ -53,6 +53,13 @@ class BleClient {
   final ValueNotifier<int> rxFrames = ValueNotifier<int>(0);
   final ValueNotifier<String> txStatus = ValueNotifier<String>('');
 
+  /// 最近一包原始数据预览（可打印字符原样显示，控制字符转义）
+  ///
+  /// 收包解析不出帧时，界面直接显示它，方便判断固件到底发了什么：
+  /// 是 JSON 但没换行、还是纯文本/二进制数据。
+  final ValueNotifier<String> rxSample = ValueNotifier<String>('');
+  DateTime _lastSampleAt = DateTime.fromMillisecondsSinceEpoch(0);
+
   final StreamController<LinkState> _stateCtrl =
       StreamController<LinkState>.broadcast();
   final StreamController<DeviceFrame> _frameCtrl =
@@ -84,6 +91,7 @@ class BleClient {
     rxBytes.value = 0;
     rxFrames.value = 0;
     txStatus.value = '';
+    rxSample.value = '';
     _emit(LinkState.connecting);
     return _open();
   }
@@ -152,31 +160,139 @@ class BleClient {
     }
   }
 
-  /// 收到一包通知字节：按 \n 切行，不完整的留在缓冲里等下一包
+  /// 收到一包通知字节：按换行或 JSON 花括号边界拆帧
   void _onPacket(List<int> data) {
     _lastRx = DateTime.now();
     if (data.isEmpty) return;
     rxBytes.value = rxBytes.value + data.length;
+    _noteSample(_preview(data, 48));
     _buf.addAll(data);
     // 防御：异常数据不无限堆积
     if (_buf.length > 8192) {
       _buf.clear();
       return;
     }
-    while (true) {
-      final idx = _buf.indexOf(0x0A); // '\n'
-      if (idx < 0) break;
-      final lineBytes = _buf.sublist(0, idx);
-      _buf.removeRange(0, idx + 1);
-      if (lineBytes.isEmpty) continue;
-      final line = utf8.decode(lineBytes, allowMalformed: true).trim();
-      if (line.isEmpty) continue;
-      final frame = DeviceFrame.tryParse(line);
-      if (frame != null && !_frameCtrl.isClosed) {
+    _drainBuffer();
+  }
+
+  /// 消耗缓冲区，产出所有完整报文
+  ///
+  /// 兼容三种固件写法，避免再出现「收了一堆字节但一帧都解析不出」：
+  /// 1. 标准行协议：`{...}\n`（`\r` 也当行尾）；
+  /// 2. 漏发换行：连续拼接的 `{...}{...}` 按花括号配对切开；
+  /// 3. 行首有杂字符：丢弃到下一个 `{` 再试。
+  void _drainBuffer() {
+    while (_buf.isNotEmpty) {
+      // 去掉行首空白
+      while (_buf.isNotEmpty &&
+          (_buf.first == 0x0A || _buf.first == 0x0D || _buf.first == 0x20)) {
+        _buf.removeAt(0);
+      }
+      if (_buf.isEmpty) return;
+
+      // 1) 有换行：取一整行
+      final nl = _buf.indexWhere((b) => b == 0x0A || b == 0x0D);
+      if (nl >= 0) {
+        final line = _buf.sublist(0, nl);
+        _buf.removeRange(0, nl + 1);
+        _emitLine(line);
+        continue;
+      }
+
+      // 2) 无换行但内容像 JSON：按花括号配对取一个对象
+      if (_buf.first == 0x7B) {
+        final end = _findJsonEnd();
+        if (end < 0) return; // 还没收齐，等下一包
+        final line = _buf.sublist(0, end + 1);
+        _buf.removeRange(0, end + 1);
+        if (!_emitLine(line)) _noteSample(_preview(line, 80));
+        continue;
+      }
+
+      // 3) 开头不是 { 且无换行：跳过杂字符，找下一个 {
+      final next = _buf.indexOf(0x7B);
+      if (next < 0) {
+        _noteSample(_preview(_buf, 64));
+        _buf.clear();
+        return;
+      }
+      _buf.removeRange(0, next);
+    }
+  }
+
+  /// 找到当前缓冲区第一个 JSON 对象的结束位置（配对花括号，忽略字符串里的括号）
+  int _findJsonEnd() {
+    var depth = 0;
+    var inStr = false;
+    var esc = false;
+    for (var i = 0; i < _buf.length; i++) {
+      final b = _buf[i];
+      if (inStr) {
+        if (esc) {
+          esc = false;
+        } else if (b == 0x5C) {
+          esc = true;
+        } else if (b == 0x22) {
+          inStr = false;
+        }
+        continue;
+      }
+      if (b == 0x22) {
+        inStr = true;
+      } else if (b == 0x7B) {
+        depth++;
+      } else if (b == 0x7D) {
+        depth--;
+        if (depth == 0) return i;
+      }
+    }
+    return -1;
+  }
+
+  bool _emitLine(List<int> lineBytes) {
+    if (lineBytes.isEmpty) return false;
+    final line = utf8.decode(lineBytes, allowMalformed: true).trim();
+    if (line.isEmpty) return false;
+    final frame = DeviceFrame.tryParse(line);
+    if (frame != null) {
+      if (!_frameCtrl.isClosed) {
         rxFrames.value = rxFrames.value + 1;
         _frameCtrl.add(frame);
       }
+      return true;
     }
+    if (line.length >= 1) {
+      _noteSample(line.length > 80 ? line.substring(0, 80) : line);
+    }
+    return false;
+  }
+
+  /// 原始数据样本最多每 500ms 更新一次，避免高速通知时频繁刷新界面
+  void _noteSample(String text) {
+    final now = DateTime.now();
+    if (now.difference(_lastSampleAt).inMilliseconds < 500) return;
+    _lastSampleAt = now;
+    rxSample.value = text;
+  }
+
+  /// 把原始字节转成可读预览：可打印字符原样，换行/回车转义，其余用点代替
+  String _preview(List<int> bytes, int maxLen) {
+    final sb = StringBuffer();
+    final n = bytes.length < maxLen ? bytes.length : maxLen;
+    for (var i = 0; i < n; i++) {
+      final b = bytes[i];
+      if (b == 0x0A) {
+        sb.write('\\n');
+      } else if (b == 0x0D) {
+        sb.write('\\r');
+      } else if (b >= 0x20 && b <= 0x7E) {
+        sb.writeCharCode(b);
+      } else {
+        sb.write('.');
+      }
+    }
+    if (bytes.length > maxLen) sb.write('…');
+    return sb.toString();
   }
 
   /// 发送一条命令（自动补 \n，按 MTU 分片）
