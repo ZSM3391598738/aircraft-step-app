@@ -1,13 +1,24 @@
 import 'package:flutter/foundation.dart';
+import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../data/models.dart';
 import '../data/session_repo.dart';
+import 'net/ble_client.dart';
 import 'net/mock_device.dart';
 import 'net/tcp_client.dart';
 import 'net/wifi_binder.dart';
 import 'platform_cap.dart';
 import 'proto/frame.dart';
+
+/// 手机与设备的两种连接方式
+enum TransportMode {
+  /// 2.4G WiFi 热点 + TCP
+  wifi,
+
+  /// 蓝牙 BLE（GATT UART）
+  ble,
+}
 
 /// 全局应用状态（单例）
 ///
@@ -17,6 +28,12 @@ class AppCore {
   static final AppCore i = AppCore._();
 
   final TcpClient tcp = TcpClient();
+
+  /// 蓝牙通道（ESP32-C3 BLE，GATT UART）
+  final BleClient ble = BleClient();
+
+  /// 当前使用的连接方式（发送命令时路由到对应通道）
+  TransportMode transport = TransportMode.wifi;
 
   /// 演示模式数据源（无真实设备时使用）
   final MockDevice mock = MockDevice();
@@ -53,11 +70,16 @@ class AppCore {
   void init() {
     if (_inited) return;
     _inited = true;
-    // 演示模式下由 mock 接管链路状态，忽略 TCP 层的状态变化
+    // 演示模式下由 mock 接管链路状态，忽略两个真实通道的状态变化；
+    // 两个通道同时最多只有一个在用，按 transport 过滤，避免互相覆盖状态
     tcp.stateStream.listen((s) {
-      if (!mockMode) link.value = s;
+      if (!mockMode && transport == TransportMode.wifi) link.value = s;
+    });
+    ble.stateStream.listen((s) {
+      if (!mockMode && transport == TransportMode.ble) link.value = s;
     });
     tcp.frameStream.listen(_onFrame);
+    ble.frameStream.listen(_onFrame);
     mock.stream.listen(_onFrame);
   }
 
@@ -166,9 +188,13 @@ class AppCore {
   /// 判定一个值的结论文案
   String judge(double v) => v.abs() > threshold ? '超差' : '合格';
 
-  /// 连接设备：先绑定 WiFi，再建 TCP
+  /// 连接设备（WiFi 热点 + TCP）：先绑定 WiFi，再建 TCP
   Future<String?> connectDevice() async {
     if (mockMode) await stopMock();
+    // 切到 WiFi 前先把蓝牙通道断干净，避免两条链路同时回数据
+    await ble.disconnect();
+    transport = TransportMode.wifi;
+    _resetHandshake();
 
     // 电脑端不做热点名校验：
     // Windows 连上无互联网的热点不会切回其他网络，无需绑定进程网络；
@@ -196,12 +222,45 @@ class AppCore {
     return null;
   }
 
+  /// 连接设备（蓝牙 BLE）
+  ///
+  /// 蓝牙不需要连热点、也不占 WiFi，所以先断开 TCP 并解绑 WiFi 路由，
+  /// 避免两套通道并存打架。
+  Future<String?> connectBle(BluetoothDevice device) async {
+    if (mockMode) await stopMock();
+    if (PlatformCap.isDesktop) {
+      return '电脑端蓝牙将在下一阶段支持，当前请使用 WiFi 连接';
+    }
+    await tcp.disconnect();
+    if (!PlatformCap.isDesktop) await WifiBinder.unbind();
+    transport = TransportMode.ble;
+    _resetHandshake();
+
+    final ok = await ble.connectTo(device);
+    if (!ok) {
+      final e = ble.lastError;
+      return e.isNotEmpty
+          ? e
+          : '蓝牙连接失败。请确认设备已上电、在手机 1 米内，然后重试';
+    }
+    return null;
+  }
+
+  /// 新建连接前清掉上一次设备握手信息，避免把旧设备号带进新会话
+  void _resetHandshake() {
+    deviceSn.value = '';
+    firmware.value = '';
+    battery.value = -1;
+  }
+
   /// 进入演示模式：不连任何设备，本地生成数据
   ///
   /// 用于无硬件时验证全链路、现场演示和新人培训。
   /// 设备号固定 DEMO-C3-0000，报告会标注为演示数据。
   Future<void> startMock() async {
     await tcp.disconnect();
+    await ble.disconnect();
+    transport = TransportMode.wifi;
     mockMode = true;
     deviceSn.value = 'DEMO-C3-0000';
     firmware.value = 'demo-1.0';
@@ -222,12 +281,17 @@ class AppCore {
       return;
     }
     await tcp.disconnect();
+    await ble.disconnect();
     await WifiBinder.unbind();
   }
 
   void send(String cmd) {
     if (mockMode) {
       mock.handle(cmd);
+      return;
+    }
+    if (transport == TransportMode.ble) {
+      ble.send(cmd);
       return;
     }
     tcp.send(cmd);

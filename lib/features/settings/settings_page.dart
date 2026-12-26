@@ -104,7 +104,14 @@ class _SettingsPageState extends State<SettingsPage> {
             keyboard: const TextInputType.numberWithOptions(decimal: true),
           ),
           _section('设备连接'),
-          _field(_ssid, '热点名称前缀', hint: 'ESP32-C3-Detector'),
+          _field(_ssid, '设备名称前缀', hint: 'ESP32-C3-Detector'),
+          const Padding(
+            padding: EdgeInsets.only(top: 4, bottom: 8),
+            child: Text(
+              '同时用于 WiFi 热点名和蓝牙广播名，需与固件一致。',
+              style: TextStyle(fontSize: 12, color: AppColors.textSub),
+            ),
+          ),
           _field(_host, '设备 IP', hint: '192.168.4.1'),
           _field(
             _port,
@@ -161,7 +168,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 ),
                 SizedBox(height: 10),
                 Text(
-                  '适配设备：ESP32-C3（2.4G WiFi 直连）',
+                  '适配设备：ESP32-C3（2.4G WiFi 直连 / 蓝牙 BLE）',
                   style: TextStyle(fontSize: 12, color: AppColors.textSub),
                 ),
               ],

@@ -22,6 +22,10 @@ dependencies:
   printing: ^5.13.2
   share_plus: ^10.1.4
   intl: ^0.19.0
+  # 蓝牙 BLE（ESP32-C3 只有 BLE 5.0，没有经典蓝牙）
+  # 钉死 1.36.8：2.x 起加入了商业授权要求（15 人以上公司需付费），
+  # 且 1.36.8 不含 Windows 原生实现，不会影响已通过的电脑端构建。
+  flutter_blue_plus: 1.36.8
 
 dev_dependencies:
   flutter_test:

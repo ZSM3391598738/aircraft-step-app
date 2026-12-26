@@ -243,6 +243,24 @@ class _StatusBar extends StatelessWidget {
                 label,
                 style: TextStyle(fontSize: 13, color: color),
               ),
+              if (!AppCore.i.mockMode && state == LinkState.connected) ...[
+                const SizedBox(width: 6),
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: AppColors.line,
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                  child: Text(
+                    AppCore.i.transport == TransportMode.ble ? '蓝牙' : 'WiFi',
+                    style: const TextStyle(
+                      fontSize: 11,
+                      color: AppColors.textSub,
+                    ),
+                  ),
+                ),
+              ],
               const SizedBox(width: 16),
               const Icon(Icons.battery_full, size: 15, color: AppColors.textSub),
               const SizedBox(width: 4),
