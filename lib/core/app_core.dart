@@ -289,15 +289,19 @@ class AppCore {
     await WifiBinder.unbind();
   }
 
-  void send(String cmd) {
+  /// 下发一条命令，返回是否成功交给通道
+  ///
+  /// 蓝牙通道是异步写特征值，失败原因在 [BleClient.txStatus] 里；
+  /// 界面据此弹出提示，而不是点了按钮完全没反应。
+  Future<bool> send(String cmd) async {
     if (mockMode) {
       mock.handle(cmd);
-      return;
+      return true;
     }
     if (transport == TransportMode.ble) {
-      ble.send(cmd);
-      return;
+      return ble.send(cmd);
     }
     tcp.send(cmd);
+    return true;
   }
 }
