@@ -165,7 +165,7 @@ class BleClient {
     _lastRx = DateTime.now();
     if (data.isEmpty) return;
     rxBytes.value = rxBytes.value + data.length;
-    _noteSample(_preview(data, 48));
+    _noteSample(_preview(data, 160));
     _buf.addAll(data);
     // 防御：异常数据不无限堆积
     if (_buf.length > 8192) {
@@ -177,46 +177,61 @@ class BleClient {
 
   /// 消耗缓冲区，产出所有完整报文
   ///
-  /// 兼容三种固件写法，避免再出现「收了一堆字节但一帧都解析不出」：
-  /// 1. 标准行协议：`{...}\n`（`\r` 也当行尾）；
-  /// 2. 漏发换行：连续拼接的 `{...}{...}` 按花括号配对切开；
-  /// 3. 行首有杂字符：丢弃到下一个 `{` 再试。
+  /// 不再依赖「一行一个 JSON」的换行切分（现场固件可能漏发换行、
+  /// 一行里连写多个 JSON，或把 JSON 美化分成多行输出），
+  /// 改为直接找 '{'、按花括号配对切出每个 JSON 对象，换行只当普通空白。
+  /// 兼容情况：
+  /// 1. 标准 `{...}\n`；
+  /// 2. 连写 `{...}{...}` 或漏换行；
+  /// 3. 行首/帧间有杂字符；
+  /// 4. 某帧少尾括号：遇到换行先把该行当候选试解析，不卡死。
   void _drainBuffer() {
     while (_buf.isNotEmpty) {
-      // 去掉行首空白
-      while (_buf.isNotEmpty &&
-          (_buf.first == 0x0A || _buf.first == 0x0D || _buf.first == 0x20)) {
-        _buf.removeAt(0);
+      // 找到第一个 '{'，丢掉前面的杂字符
+      var start = -1;
+      for (var i = 0; i < _buf.length; i++) {
+        if (_buf[i] == 0x7B) {
+          start = i;
+          break;
+        }
       }
-      if (_buf.isEmpty) return;
-
-      // 1) 有换行：取一整行
-      final nl = _buf.indexWhere((b) => b == 0x0A || b == 0x0D);
-      if (nl >= 0) {
-        final line = _buf.sublist(0, nl);
-        _buf.removeRange(0, nl + 1);
-        _emitLine(line);
-        continue;
-      }
-
-      // 2) 无换行但内容像 JSON：按花括号配对取一个对象
-      if (_buf.first == 0x7B) {
-        final end = _findJsonEnd();
-        if (end < 0) return; // 还没收齐，等下一包
-        final line = _buf.sublist(0, end + 1);
-        _buf.removeRange(0, end + 1);
-        if (!_emitLine(line)) _noteSample(_preview(line, 80));
-        continue;
-      }
-
-      // 3) 开头不是 { 且无换行：跳过杂字符，找下一个 {
-      final next = _buf.indexOf(0x7B);
-      if (next < 0) {
-        _noteSample(_preview(_buf, 64));
-        _buf.clear();
+      if (start < 0) {
+        // 一个 '{' 都没有：全是杂数据。多的话记样本并清空，少的话留着等后续字节
+        if (_buf.length > 64) {
+          _noteSample(_preview(_buf, 160));
+          _buf.clear();
+        }
         return;
       }
-      _buf.removeRange(0, next);
+      if (start > 0) _buf.removeRange(0, start);
+
+      final end = _findJsonEnd();
+      if (end >= 0) {
+        final line = _buf.sublist(0, end + 1);
+        _buf.removeRange(0, end + 1);
+        if (!_emitLine(line)) _noteSample(_preview(line, 160));
+        continue;
+      }
+
+      // 花括号还没配对完：若中间已有换行，先把这一整行当候选试一次。
+      // 能解析（含正则兜底）就先产出，避免固件 JSON 少一个 '}' 时永远卡住。
+      final nl = _buf.indexOf(0x0A);
+      if (nl > 0) {
+        final cand = _buf.sublist(0, nl);
+        final text = utf8.decode(cand, allowMalformed: true).trim();
+        if (text.isNotEmpty && DeviceFrame.tryParse(text) != null) {
+          _buf.removeRange(0, nl + 1);
+          _emitLine(cand);
+          continue;
+        }
+      }
+
+      // 防御：异常数据（如固件反复发半截）不无限堆积，丢一个字节重新对齐
+      if (_buf.length > 4096) {
+        _buf.removeRange(0, 1);
+        continue;
+      }
+      return;
     }
   }
 
@@ -262,7 +277,7 @@ class BleClient {
       return true;
     }
     if (line.length >= 1) {
-      _noteSample(line.length > 80 ? line.substring(0, 80) : line);
+      _noteSample(line.length > 160 ? line.substring(0, 160) : line);
     }
     return false;
   }
