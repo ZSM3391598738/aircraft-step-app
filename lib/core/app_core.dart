@@ -56,7 +56,7 @@ class AppCore {
 
   /// 设备热点信息
   String host = '192.168.4.1';
-  String ssidPrefix = 'ESP32-C3-Detector';
+  String ssidPrefix = 'ESP32C3 Dev Module';
   int port = 8080;
 
   /// 当前会话
@@ -89,7 +89,11 @@ class AppCore {
     threshold = sp.getDouble('threshold') ?? 0.1;
     host = sp.getString('host') ?? '192.168.4.1';
     port = sp.getInt('port') ?? 8080;
-    ssidPrefix = sp.getString('ssid_prefix') ?? 'ESP32-C3-Detector';
+    final savedPrefix = sp.getString('ssid_prefix');
+    // 旧版本默认值迁移：老用户之前保存过旧默认名，自动升级为新默认名
+    ssidPrefix = (savedPrefix == null || savedPrefix == 'ESP32-C3-Detector')
+        ? 'ESP32C3 Dev Module'
+        : savedPrefix;
     tcp.host = host;
     tcp.port = port;
   }
