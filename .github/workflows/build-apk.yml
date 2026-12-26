@@ -46,6 +46,18 @@ jobs:
       - name: 拉依赖
         run: flutter pub get
 
+      - name: 修正蓝牙插件 compileSdk
+        run: |
+          BASE="${PUB_CACHE:-$HOME/.pub-cache}"
+          F=$(find "$BASE" -path '*flutter_blue_plus_android-*/android/build.gradle' | head -1)
+          if [ -z "$F" ]; then
+            echo "::error::找不到 flutter_blue_plus_android 的 build.gradle"
+            exit 1
+          fi
+          echo "找到: $F"
+          sed -i -E 's/^[[:space:]]*compileSdkVersion[[:space:]]*=.*/    compileSdkVersion 34/' "$F"
+          grep -n "compileSdkVersion" "$F"
+
       - name: 编译 APK
         run: flutter build apk --release
 
