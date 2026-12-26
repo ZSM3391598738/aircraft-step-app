@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 
 import '../proto/frame.dart';
@@ -44,6 +45,14 @@ class BleClient {
   /// 最近一次失败原因（给界面直接展示）
   String lastError = '';
 
+  /// 诊断统计：收到的原始字节、解析成功的帧数、最近一次指令下发结果
+  ///
+  /// 用来区分「App 指令没发出去」和「App 发出去了但设备没回数据」：
+  /// 前者看 txStatus，后者看 rxFrames / rxBytes。
+  final ValueNotifier<int> rxBytes = ValueNotifier<int>(0);
+  final ValueNotifier<int> rxFrames = ValueNotifier<int>(0);
+  final ValueNotifier<String> txStatus = ValueNotifier<String>('');
+
   final StreamController<LinkState> _stateCtrl =
       StreamController<LinkState>.broadcast();
   final StreamController<DeviceFrame> _frameCtrl =
@@ -72,6 +81,9 @@ class BleClient {
     _retryTimer?.cancel();
     await _teardown();
     _device = device;
+    rxBytes.value = 0;
+    rxFrames.value = 0;
+    txStatus.value = '';
     _emit(LinkState.connecting);
     return _open();
   }
@@ -144,6 +156,7 @@ class BleClient {
   void _onPacket(List<int> data) {
     _lastRx = DateTime.now();
     if (data.isEmpty) return;
+    rxBytes.value = rxBytes.value + data.length;
     _buf.addAll(data);
     // 防御：异常数据不无限堆积
     if (_buf.length > 8192) {
@@ -160,24 +173,23 @@ class BleClient {
       if (line.isEmpty) continue;
       final frame = DeviceFrame.tryParse(line);
       if (frame != null && !_frameCtrl.isClosed) {
+        rxFrames.value = rxFrames.value + 1;
         _frameCtrl.add(frame);
       }
     }
   }
 
   /// 发送一条命令（自动补 \n，按 MTU 分片）
-  void send(String line) {
+  ///
+  /// 返回是否成功写出。失败原因写入 [txStatus]，界面会据此提示，
+  /// 不再默默吞掉，避免用户点按钮后毫无反应。
+  Future<bool> send(String line) async {
     final rx = _rx;
     final device = _device;
-    if (rx == null || device == null) return;
-    _writeAsync(rx, device, line);
-  }
-
-  Future<void> _writeAsync(
-    BluetoothCharacteristic rx,
-    BluetoothDevice device,
-    String line,
-  ) async {
+    if (rx == null || device == null) {
+      txStatus.value = '指令未发送：蓝牙通道未就绪（设备可能已断开）';
+      return false;
+    }
     try {
       final bytes = utf8.encode('$line\n');
       var mtu = 23;
@@ -197,8 +209,11 @@ class BleClient {
           await Future<void>.delayed(const Duration(milliseconds: 12));
         }
       }
-    } catch (_) {
-      // 单次发送失败不在这里报警，交给看门狗统一判掉线并重连
+      txStatus.value = '已发送：$line';
+      return true;
+    } catch (e) {
+      txStatus.value = '发送失败：$e';
+      return false;
     }
   }
 
