@@ -104,7 +104,7 @@ class _SettingsPageState extends State<SettingsPage> {
             keyboard: const TextInputType.numberWithOptions(decimal: true),
           ),
           _section('设备连接'),
-          _field(_ssid, '设备名称前缀', hint: 'ESP32-C3-Detector'),
+          _field(_ssid, '设备名称前缀', hint: 'ESP32C3 Dev Module'),
           const Padding(
             padding: EdgeInsets.only(top: 4, bottom: 8),
             child: Text(
@@ -168,7 +168,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 ),
                 SizedBox(height: 10),
                 Text(
-                  '适配设备：ESP32-C3（2.4G WiFi 直连 / 蓝牙 BLE）',
+                  '适配设备：ESP32C3 Dev Module（2.4G WiFi 直连 / 蓝牙 BLE）',
                   style: TextStyle(fontSize: 12, color: AppColors.textSub),
                 ),
               ],
