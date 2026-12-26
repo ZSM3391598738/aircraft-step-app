@@ -48,6 +48,13 @@ class AppCore {
   final ValueNotifier<String> deviceSn = ValueNotifier('');
   final ValueNotifier<String> firmware = ValueNotifier('');
   final ValueNotifier<bool> measuring = ValueNotifier(false);
+
+  /// 固件是否有回传 st（测量状态）字段
+  ///
+  /// 现场固件只发 d1/d2/delta/dir，不带 st，此时「开始/停止测量」按钮
+  /// 不能干等设备确认，改由 App 自己切换状态（见 MeasurePage._toggleMeasure）。
+  /// 一旦收到带 st 的帧，就以设备为准。
+  bool deviceReportsState = false;
   final ValueNotifier<int> savedCount = ValueNotifier(0);
   final ValueNotifier<int> ngCount = ValueNotifier(0);
 
@@ -126,11 +133,16 @@ class AppCore {
       firmware.value = f.firmware!;
     }
     if (f.battery != null) battery.value = f.battery!;
-    if (f.state != null) measuring.value = f.state == 1;
+    if (f.state != null) {
+      deviceReportsState = true;
+      measuring.value = f.state == 1;
+    }
+    // 先记录最近一帧（包含 d1/d2/dir 等扩展字段，供测量页诊断回显），
+    // 再判断是否有可绘制的测量值
+    lastFrame.value = f;
     if (!f.hasMeasurement) return;
 
     final v = f.value!;
-    lastFrame.value = f;
 
     final buf = List<double>.from(series.value)..add(v);
     if (buf.length > 60) buf.removeRange(0, buf.length - 60);
@@ -255,6 +267,7 @@ class AppCore {
     deviceSn.value = '';
     firmware.value = '';
     battery.value = -1;
+    deviceReportsState = false;
   }
 
   /// 进入演示模式：不连任何设备，本地生成数据
