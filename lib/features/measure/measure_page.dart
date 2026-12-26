@@ -257,24 +257,49 @@ class _BleDiagBar extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
       child: AnimatedBuilder(
-        animation: Listenable.merge([ble.rxBytes, ble.rxFrames, ble.txStatus]),
+        animation: Listenable.merge([
+          ble.rxBytes,
+          ble.rxFrames,
+          ble.txStatus,
+          ble.rxSample,
+        ]),
         builder: (_, __) {
           final frames = ble.rxFrames.value;
           final bytes = ble.rxBytes.value;
           final tx = ble.txStatus.value;
+          final sample = ble.rxSample.value;
           final rxText = frames == 0
               ? (bytes == 0
                   ? '蓝牙已连接，尚未收到设备数据（检查固件通知 6E400003 是否在发）'
-                  : '已收 $bytes 字节但解析不出完整 JSON 行（检查固件是否以 \\n 结尾）')
+                  : '已收 $bytes 字节但解析不出完整 JSON 行（检查换行符 / 字段名）')
               : '已收设备 $frames 帧 / $bytes 字节';
           final text = tx.isEmpty ? rxText : '$rxText · $tx';
-          return Text(
-            text,
-            style: const TextStyle(
-              fontSize: 11,
-              color: AppColors.textSub,
-              height: 1.4,
-            ),
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                text,
+                style: const TextStyle(
+                  fontSize: 11,
+                  color: AppColors.textSub,
+                  height: 1.4,
+                ),
+              ),
+              if (frames == 0 && bytes > 0 && sample.isNotEmpty) ...[
+                const SizedBox(height: 2),
+                Text(
+                  '原始数据：$sample',
+                  maxLines: 3,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 11,
+                    color: AppColors.textSub,
+                    height: 1.35,
+                    fontFamily: 'monospace',
+                  ),
+                ),
+              ],
+            ],
           );
         },
       ),
