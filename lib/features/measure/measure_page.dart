@@ -59,16 +59,48 @@ class _MeasurePageState extends State<MeasurePage> {
   }
 
   Future<void> _toggleMeasure() async {
-    final measuring = AppCore.i.measuring.value;
-    AppCore.i.send(measuring ? DeviceCommand.stop() : DeviceCommand.start());
+    final wasMeasuring = AppCore.i.measuring.value;
+    final ok = await AppCore.i.send(
+      wasMeasuring ? DeviceCommand.stop() : DeviceCommand.start(),
+    );
     if (!PlatformCap.isDesktop) HapticFeedback.selectionClick();
+    if (!mounted) return;
+    if (!ok) {
+      final detail = AppCore.i.ble.txStatus.value;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(detail.isNotEmpty ? detail : '指令发送失败，请检查连接'),
+        ),
+      );
+      return;
+    }
+    // 按钮是否变为「停止测量」以设备回传的 st 字段为准；
+    // 这里先给一句即时反馈，避免用户以为按钮没反应。
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          wasMeasuring
+              ? '已发送「停止测量」指令，等待设备确认…'
+              : '已发送「开始测量」指令，等待设备回传数据…',
+        ),
+        duration: const Duration(seconds: 2),
+      ),
+    );
   }
 
   Future<void> _zero() async {
-    AppCore.i.send(DeviceCommand.zero());
+    final ok = await AppCore.i.send(DeviceCommand.zero());
     AppCore.i.series.value = const <double>[];
+    if (!mounted) return;
+    final detail = AppCore.i.ble.txStatus.value;
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('已下发置零指令')),
+      SnackBar(
+        content: Text(
+          ok
+              ? '已下发置零指令'
+              : (detail.isNotEmpty ? detail : '置零指令发送失败'),
+        ),
+      ),
     );
   }
 
@@ -112,7 +144,7 @@ class _MeasurePageState extends State<MeasurePage> {
       newPort: AppCore.i.port,
       newSsidPrefix: AppCore.i.ssidPrefix,
     );
-    AppCore.i.send(DeviceCommand.threshold(v));
+    await AppCore.i.send(DeviceCommand.threshold(v));
     if (!mounted) return;
     setState(() {});
     ScaffoldMessenger.of(context).showSnackBar(
@@ -121,7 +153,7 @@ class _MeasurePageState extends State<MeasurePage> {
   }
 
   Future<void> _finish() async {
-    AppCore.i.send(DeviceCommand.stop());
+    await AppCore.i.send(DeviceCommand.stop());
     await AppCore.i.endSession();
     if (!mounted) return;
     Navigator.of(context).pushReplacementNamed('/records');
@@ -149,6 +181,9 @@ class _MeasurePageState extends State<MeasurePage> {
         children: [
           if (AppCore.i.mockMode) const _DemoBanner(),
           _StatusBar(),
+          if (!AppCore.i.mockMode &&
+              AppCore.i.transport == TransportMode.ble)
+            const _BleDiagBar(),
           Expanded(
             child: SingleChildScrollView(
               padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
@@ -202,6 +237,46 @@ class _DemoBanner extends StatelessWidget {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// 蓝牙诊断条：显示「收了多少字节/帧、指令发没发出去」
+///
+/// 用来一眼区分三类问题：
+/// - 收包 0 字节：蓝牙 GATT 连上了，但设备没有发通知（固件侧 notify 没做/没数据）
+/// - 收包有字节但帧数 0：设备发了数据，但格式不对（缺 \n、不是 JSON 行）
+/// - 指令发送失败：手机写特征值被拒绝（权限/特征属性问题）
+class _BleDiagBar extends StatelessWidget {
+  const _BleDiagBar();
+
+  @override
+  Widget build(BuildContext context) {
+    final ble = AppCore.i.ble;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+      child: AnimatedBuilder(
+        animation: Listenable.merge([ble.rxBytes, ble.rxFrames, ble.txStatus]),
+        builder: (_, __) {
+          final frames = ble.rxFrames.value;
+          final bytes = ble.rxBytes.value;
+          final tx = ble.txStatus.value;
+          final rxText = frames == 0
+              ? (bytes == 0
+                  ? '蓝牙已连接，尚未收到设备数据（检查固件通知 6E400003 是否在发）'
+                  : '已收 $bytes 字节但解析不出完整 JSON 行（检查固件是否以 \\n 结尾）')
+              : '已收设备 $frames 帧 / $bytes 字节';
+          final text = tx.isEmpty ? rxText : '$rxText · $tx';
+          return Text(
+            text,
+            style: const TextStyle(
+              fontSize: 11,
+              color: AppColors.textSub,
+              height: 1.4,
+            ),
+          );
+        },
       ),
     );
   }
