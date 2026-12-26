@@ -74,6 +74,11 @@ class _MeasurePageState extends State<MeasurePage> {
       );
       return;
     }
+    // 设备回传 st 时按钮以设备为准；现场固件不回 st，
+    // 就由 App 自己切换，否则按钮会一直停在「开始测量」。
+    if (!AppCore.i.deviceReportsState) {
+      AppCore.i.measuring.value = !wasMeasuring;
+    }
     // 按钮是否变为「停止测量」以设备回传的 st 字段为准；
     // 这里先给一句即时反馈，避免用户以为按钮没反应。
     ScaffoldMessenger.of(context).showSnackBar(
@@ -251,6 +256,8 @@ class _DemoBanner extends StatelessWidget {
 class _BleDiagBar extends StatelessWidget {
   const _BleDiagBar();
 
+  static String _mm(double? v) => v == null ? '--' : v.toStringAsFixed(3);
+
   @override
   Widget build(BuildContext context) {
     final ble = AppCore.i.ble;
@@ -262,16 +269,18 @@ class _BleDiagBar extends StatelessWidget {
           ble.rxFrames,
           ble.txStatus,
           ble.rxSample,
+          AppCore.i.lastFrame,
         ]),
         builder: (_, __) {
           final frames = ble.rxFrames.value;
           final bytes = ble.rxBytes.value;
           final tx = ble.txStatus.value;
           final sample = ble.rxSample.value;
+          final f = AppCore.i.lastFrame.value;
           final rxText = frames == 0
               ? (bytes == 0
                   ? '蓝牙已连接，尚未收到设备数据（检查固件通知 6E400003 是否在发）'
-                  : '已收 $bytes 字节但解析不出完整 JSON 行（检查换行符 / 字段名）')
+                  : '已收 $bytes 字节但还没解析出完整 JSON（看下方原始数据）')
               : '已收设备 $frames 帧 / $bytes 字节';
           final text = tx.isEmpty ? rxText : '$rxText · $tx';
           return Column(
@@ -289,8 +298,21 @@ class _BleDiagBar extends StatelessWidget {
                 const SizedBox(height: 2),
                 Text(
                   '原始数据：$sample',
-                  maxLines: 3,
+                  maxLines: 4,
                   overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 11,
+                    color: AppColors.textSub,
+                    height: 1.35,
+                    fontFamily: 'monospace',
+                  ),
+                ),
+              ],
+              if (frames > 0 && f != null && f.hasExtraSensorInfo) ...[
+                const SizedBox(height: 2),
+                Text(
+                  '设备读数：d1=${_mm(f.d1)}  d2=${_mm(f.d2)}'
+                  '${f.direction != null ? '  方向 ${f.direction}' : ''}',
                   style: const TextStyle(
                     fontSize: 11,
                     color: AppColors.textSub,
