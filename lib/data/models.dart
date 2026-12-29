@@ -57,20 +57,30 @@ class MeasurementSession {
 }
 
 /// 单条测量记录
+///
+/// 只记录两类数据（不再逐帧自动保存）：
+/// - [kind] = 'measure'：操作者按「确认记录」时的当前读数，可多次按、每次一条
+/// - [kind] = 'zero'：按「置零」那一刻的读数（归零基准），不参与合格判定统计
 class MeasurementRecord {
+  static const String kindMeasure = 'measure';
+  static const String kindZero = 'zero';
+
   final int? id;
   final int sessionId;
 
-  /// 采样序号
+  /// 记录序号（确认/归零统一从 1 递增）
   final int seq;
 
   /// 测量值，单位 mm
   final double value;
 
-  /// 是否超差
+  /// 是否超差（归零记录恒为 false）
   final bool isNg;
 
   final DateTime ts;
+
+  /// 记录类型：measure = 确认记录，zero = 归零数据
+  final String kind;
 
   const MeasurementRecord({
     this.id,
@@ -79,7 +89,11 @@ class MeasurementRecord {
     required this.value,
     required this.isNg,
     required this.ts,
+    this.kind = kindMeasure,
   });
+
+  /// 是否为归零记录
+  bool get isZero => kind == kindZero;
 
   Map<String, Object?> toMap() => {
         'session_id': sessionId,
@@ -87,6 +101,7 @@ class MeasurementRecord {
         'value': value,
         'is_ng': isNg ? 1 : 0,
         'ts': ts.millisecondsSinceEpoch,
+        'kind': kind,
       };
 
   static MeasurementRecord fromMap(Map<String, Object?> m) => MeasurementRecord(
@@ -96,16 +111,21 @@ class MeasurementRecord {
         value: (m['value'] as num?)?.toDouble() ?? 0,
         isNg: (m['is_ng'] as int?) == 1,
         ts: DateTime.fromMillisecondsSinceEpoch((m['ts'] as int?) ?? 0),
+        kind: (m['kind'] as String?) ?? kindMeasure,
       );
 }
 
 /// 会话汇总结果
+///
+/// total/okCount/ngCount/极值 只统计「确认记录」；
+/// zeroCount 单独统计归零数据条数（不计入合格判定）。
 class SessionSummary {
   final int total;
   final int okCount;
   final int ngCount;
   final double maxValue;
   final double minValue;
+  final int zeroCount;
 
   const SessionSummary({
     required this.total,
@@ -113,6 +133,7 @@ class SessionSummary {
     required this.ngCount,
     required this.maxValue,
     required this.minValue,
+    this.zeroCount = 0,
   });
 
   bool get passed => ngCount == 0;
@@ -123,5 +144,6 @@ class SessionSummary {
     ngCount: 0,
     maxValue: 0,
     minValue: 0,
+    zeroCount: 0,
   );
 }

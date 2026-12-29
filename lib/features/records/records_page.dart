@@ -305,7 +305,7 @@ class _RecordsPageState extends State<RecordsPage> {
                       child: _records.isEmpty
                           ? const Center(
                               child: Text(
-                                '本次没有采到数据',
+                                '本次没有记录（按「确认记录」后才会写入）',
                                 style: TextStyle(color: AppColors.textSub),
                               ),
                             )
@@ -317,6 +317,13 @@ class _RecordsPageState extends State<RecordsPage> {
                                   const SizedBox(height: 6),
                               itemBuilder: (context, i) {
                                 final r = _records[i];
+                                // 归零数据用蓝色「归零」标记，不参与合格/超差判定
+                                final badgeColor = r.isZero
+                                    ? AppColors.accent
+                                    : (r.isNg ? AppColors.ng : AppColors.ok);
+                                final badgeText = r.isZero
+                                    ? '归零'
+                                    : (r.isNg ? '超差' : '合格');
                                 return Container(
                                   padding: const EdgeInsets.symmetric(
                                     horizontal: 14,
@@ -362,9 +369,7 @@ class _RecordsPageState extends State<RecordsPage> {
                                           fontFeatures: const [
                                             FontFeature.tabularFigures()
                                           ],
-                                          color: r.isNg
-                                              ? AppColors.ng
-                                              : AppColors.ok,
+                                          color: badgeColor,
                                         ),
                                       ),
                                       const SizedBox(width: 10),
@@ -374,20 +379,16 @@ class _RecordsPageState extends State<RecordsPage> {
                                           vertical: 3,
                                         ),
                                         decoration: BoxDecoration(
-                                          color: (r.isNg
-                                                  ? AppColors.ng
-                                                  : AppColors.ok)
-                                              .withOpacity(0.15),
+                                          color:
+                                              badgeColor.withOpacity(0.15),
                                           borderRadius:
                                               BorderRadius.circular(6),
                                         ),
                                         child: Text(
-                                          r.isNg ? '超差' : '合格',
+                                          badgeText,
                                           style: TextStyle(
                                             fontSize: 11,
-                                            color: r.isNg
-                                                ? AppColors.ng
-                                                : AppColors.ok,
+                                            color: badgeColor,
                                           ),
                                         ),
                                       ),
@@ -522,7 +523,7 @@ class _SummaryCard extends StatelessWidget {
           const SizedBox(height: 12),
           Row(
             children: [
-              _metric('总点数', '${summary.total}', AppColors.accent),
+              _metric('确认点数', '${summary.total}', AppColors.accent),
               _metric('合格', '${summary.okCount}', AppColors.ok),
               _metric('超差', '${summary.ngCount}',
                   summary.ngCount > 0 ? AppColors.ng : AppColors.textSub),

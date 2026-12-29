@@ -148,16 +148,39 @@ class AppCore {
     if (buf.length > 60) buf.removeRange(0, buf.length - 60);
     series.value = buf;
 
-    final ng = v.abs() > threshold;
-    if (ng) ngCount.value = ngCount.value + 1;
-
-    _persist(v, f.seq ?? (++_localSeq), ng);
+    // 注意：这里不再逐帧写库。
+    // 现场作业只认可「操作者按下确认那一刻的读数」和「归零基准」，
+    // 连续帧只用于实时显示/曲线/超差报警，落库由 recordCurrent / recordZero 完成。
   }
 
-  Future<void> _persist(double v, int seq, bool ng) async {
+  /// 当前可记录的读数（最近一帧的阶差值），无数据时为 null
+  double? get currentValue => lastFrame.value?.value;
+
+  /// 把当前显示的数值存成一条「确认记录」
+  ///
+  /// 按一次存一条，可连续多次按；每次都是独立记录（序号递增）。
+  /// 返回是否写入成功（无数据或会话未开始返回 false）。
+  Future<bool> recordCurrent() async {
+    final v = currentValue;
+    if (v == null) return false;
+    final ng = v.abs() > threshold;
+    final ok = await _persist(v, ++_localSeq, ng, MeasurementRecord.kindMeasure);
+    if (ok && ng) ngCount.value = ngCount.value + 1;
+    return ok;
+  }
+
+  /// 把「置零」那一刻的读数存成一条归零记录（基准值，不参与判定统计）
+  ///
+  /// 返回是否写入成功（无数据或会话未开始返回 false）。
+  Future<bool> recordZero() async {
+    final v = currentValue;
+    if (v == null) return false;
+    return _persist(v, ++_localSeq, false, MeasurementRecord.kindZero);
+  }
+
+  Future<bool> _persist(double v, int seq, bool ng, String kind) async {
     final sid = sessionId;
-    if (sid == null) return;
-    savedCount.value = savedCount.value + 1;
+    if (sid == null) return false;
     await SessionRepo.addRecord(
       MeasurementRecord(
         sessionId: sid,
@@ -165,8 +188,11 @@ class AppCore {
         value: v,
         isNg: ng,
         ts: DateTime.now(),
+        kind: kind,
       ),
     );
+    savedCount.value = savedCount.value + 1;
+    return true;
   }
 
   /// 开始一次新会话（进入测量页前调用）

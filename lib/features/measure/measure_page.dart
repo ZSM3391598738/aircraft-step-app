@@ -94,17 +94,59 @@ class _MeasurePageState extends State<MeasurePage> {
   }
 
   Future<void> _zero() async {
+    // 先把置零这一刻的读数记为「归零数据」，再下发置零指令
+    final recorded = await AppCore.i.recordZero();
     final ok = await AppCore.i.send(DeviceCommand.zero());
     AppCore.i.series.value = const <double>[];
+    if (!PlatformCap.isDesktop) HapticFeedback.selectionClick();
     if (!mounted) return;
     final detail = AppCore.i.ble.txStatus.value;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(
-          ok
-              ? '已下发置零指令'
-              : (detail.isNotEmpty ? detail : '置零指令发送失败'),
+          !ok
+              ? (detail.isNotEmpty ? detail : '置零指令发送失败')
+              : (recorded ? '已下发置零指令，并记录归零数据' : '已下发置零指令'),
         ),
+      ),
+    );
+  }
+
+  /// 确认记录：把当前显示的读数存成一条记录
+  ///
+  /// 可多次按，每按一次存一条；没有数据时不记录并提示。
+  Future<void> _confirm() async {
+    final v = AppCore.i.currentValue;
+    if (v == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('当前没有可记录的数值，请等待设备回传数据'),
+          duration: Duration(seconds: 2),
+        ),
+      );
+      return;
+    }
+    final ok = await AppCore.i.recordCurrent();
+    if (!PlatformCap.isDesktop) HapticFeedback.mediumImpact();
+    if (!mounted) return;
+    if (!ok) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('记录失败：会话未开始，请返回重新进入检测'),
+          duration: Duration(seconds: 2),
+        ),
+      );
+      return;
+    }
+    final ng = v.abs() > AppCore.i.threshold;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          '已记录第 ${AppCore.i.savedCount.value} 条：'
+          '${v >= 0 ? '+' : ''}${v.toStringAsFixed(3)} mm'
+          '（${ng ? '超差' : '合格'}）',
+        ),
+        duration: const Duration(seconds: 2),
       ),
     );
   }
@@ -200,6 +242,7 @@ class _MeasurePageState extends State<MeasurePage> {
                   const SizedBox(height: 12),
                   _ControlPanel(
                     onToggle: _toggleMeasure,
+                    onConfirm: _confirm,
                     onZero: _zero,
                     onThreshold: _editThreshold,
                     onFinish: _finish,
@@ -626,12 +669,14 @@ class _TrendPainter extends CustomPainter {
 /// 控制按钮区
 class _ControlPanel extends StatelessWidget {
   final VoidCallback onToggle;
+  final VoidCallback onConfirm;
   final VoidCallback onZero;
   final VoidCallback onThreshold;
   final VoidCallback onFinish;
 
   const _ControlPanel({
     required this.onToggle,
+    required this.onConfirm,
     required this.onZero,
     required this.onThreshold,
     required this.onFinish,
@@ -660,6 +705,27 @@ class _ControlPanel extends StatelessWidget {
                   fontSize: 18,
                   fontWeight: FontWeight.w600,
                 ),
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(height: 10),
+        // 确认记录：只把按下的那一刻的读数记入报告，可多次按
+        SizedBox(
+          height: 64,
+          width: double.infinity,
+          child: FilledButton.icon(
+            onPressed: onConfirm,
+            style: FilledButton.styleFrom(
+              backgroundColor: AppColors.accent,
+              foregroundColor: Colors.white,
+            ),
+            icon: const Icon(Icons.check_circle_outline),
+            label: const Text(
+              '确认记录',
+              style: TextStyle(
+                fontSize: 18,
+                fontWeight: FontWeight.w600,
               ),
             ),
           ),

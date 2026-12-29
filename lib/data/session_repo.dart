@@ -50,12 +50,17 @@ class SessionRepo {
   }
 
   /// 汇总统计
+  ///
+  /// 只统计「确认记录」(kind = 'measure')：归零数据是基准值，
+  /// 不参与合格/超差与极值统计，避免把归零那一刻的偏差算成不合格。
   static Future<SessionSummary> summary(int sessionId) async {
     final db = await DbHelper.i.db;
     final rows = await db.rawQuery(
-      'SELECT COUNT(*) AS c, '
-      'SUM(CASE WHEN is_ng = 1 THEN 1 ELSE 0 END) AS ng, '
-      'MAX(value) AS mx, MIN(value) AS mn '
+      "SELECT SUM(CASE WHEN kind = 'measure' THEN 1 ELSE 0 END) AS c, "
+      "SUM(CASE WHEN kind = 'measure' AND is_ng = 1 THEN 1 ELSE 0 END) AS ng, "
+      "SUM(CASE WHEN kind = 'zero' THEN 1 ELSE 0 END) AS zc, "
+      "MAX(CASE WHEN kind = 'measure' THEN value END) AS mx, "
+      "MIN(CASE WHEN kind = 'measure' THEN value END) AS mn "
       'FROM records WHERE session_id = ?',
       [sessionId],
     );
@@ -63,12 +68,15 @@ class SessionRepo {
     final r = rows.first;
     final total = (r['c'] as int?) ?? 0;
     final ng = (r['ng'] as int?) ?? 0;
+    final zero = (r['zc'] as int?) ?? 0;
+    if (total == 0 && zero == 0) return SessionSummary.empty;
     return SessionSummary(
       total: total,
       okCount: total - ng,
       ngCount: ng,
       maxValue: (r['mx'] as num?)?.toDouble() ?? 0,
       minValue: (r['mn'] as num?)?.toDouble() ?? 0,
+      zeroCount: zero,
     );
   }
 

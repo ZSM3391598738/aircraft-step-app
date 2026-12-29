@@ -140,7 +140,9 @@ class ReportService {
               ),
               _infoRow(
                 '记录点数',
-                '${summary.total}',
+                summary.zeroCount > 0
+                    ? '${summary.total}（另有归零 ${summary.zeroCount}）'
+                    : '${summary.total}',
                 '总体结论',
                 summary.passed ? '合格' : '不合格',
               ),
@@ -209,7 +211,7 @@ class ReportService {
                       '${r.seq}',
                       tf.format(r.ts),
                       signed(r.value),
-                      r.isNg ? '超差' : '合格',
+                      r.isZero ? '归零' : (r.isNg ? '超差' : '合格'),
                     ])
                 .toList(),
           ),
@@ -346,16 +348,16 @@ class ReportService {
     buf.writeln('检测时间,${df.format(session.startedAt)}');
     buf.writeln('判定阈值(mm),±${session.threshold.toStringAsFixed(3)}');
     buf.writeln(
-        '汇总,总点数${summary.total},合格${summary.okCount},超差${summary.ngCount}');
+        '汇总,总点数${summary.total},合格${summary.okCount},超差${summary.ngCount},归零${summary.zeroCount}');
     buf.writeln('最大值(mm),${summary.maxValue.toStringAsFixed(3)}');
     buf.writeln('最小值(mm),${summary.minValue.toStringAsFixed(3)}');
     buf.writeln('总体结论,${summary.passed ? "合格" : "不合格"}');
     buf.writeln('');
     buf.writeln('序号,时间,测量值(mm),判定');
     for (final r in records) {
+      final verdict = r.isZero ? '归零' : (r.isNg ? '超差' : '合格');
       buf.writeln(
-        '${r.seq},${df.format(r.ts)},${r.value.toStringAsFixed(3)},'
-        '${r.isNg ? "超差" : "合格"}',
+        '${r.seq},${df.format(r.ts)},${r.value.toStringAsFixed(3)},$verdict',
       );
     }
 
