@@ -12,8 +12,7 @@ import '../settings/settings_page.dart';
 
 /// P1 连接页
 ///
-/// 支持两种连接方式（手机端）：WiFi 热点直连 / 蓝牙 BLE。
-/// 电脑端暂只支持 WiFi。
+/// 支持两种连接方式（手机端 / Windows 电脑端一致）：WiFi 热点直连 / 蓝牙 BLE。
 class ConnectPage extends StatefulWidget {
   const ConnectPage({super.key});
 
@@ -136,7 +135,9 @@ class _ConnectPageState extends State<ConnectPage> {
       setState(() {
         _busy = false;
         _scanning = false;
-        _bleError = '扫描失败：$e。请确认手机蓝牙已打开并已授予权限';
+        _bleError = PlatformCap.isWindows
+            ? '扫描失败：$e。请确认电脑蓝牙已打开'
+            : '扫描失败：$e。请确认手机蓝牙已打开并已授予权限';
       });
       return;
     }
@@ -411,7 +412,8 @@ class _ConnectPageState extends State<ConnectPage> {
           ),
           const SizedBox(height: 8),
           Text(
-            '请先打开手机蓝牙。设备广播名以 ${AppCore.i.ssidPrefix} 开头，'
+            '请先打开${PlatformCap.isWindows ? '电脑' : '手机'}蓝牙。'
+            '设备广播名以 ${AppCore.i.ssidPrefix} 开头，'
             '点列表里的设备即可连接。',
             style: const TextStyle(fontSize: 13, color: AppColors.textSub),
           ),
@@ -583,8 +585,7 @@ class _ConnectPageState extends State<ConnectPage> {
 
   @override
   Widget build(BuildContext context) {
-    final desktop = PlatformCap.isWindows;
-    final bleMode = _mode == 1 && !desktop;
+    final bleMode = _mode == 1;
 
     return Scaffold(
       appBar: AppBar(
@@ -603,10 +604,8 @@ class _ConnectPageState extends State<ConnectPage> {
       body: ListView(
         padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
         children: [
-          if (!desktop) ...[
-            _modeToggle(),
-            const SizedBox(height: 14),
-          ],
+          _modeToggle(),
+          const SizedBox(height: 14),
           if (bleMode) _bleCard() else _wifiCard(),
           if (bleMode && _bleItems.isNotEmpty) ...[
             const SizedBox(height: 14),

@@ -1,11 +1,15 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
+import 'package:win_ble/win_ble.dart' as wb;
 
+import '../platform_cap.dart';
 import '../proto/frame.dart';
 import 'tcp_client.dart' show LinkState;
+import 'win_ble_bootstrap.dart';
 
 /// ESP32-C3 蓝牙（BLE）通道
 ///
@@ -18,6 +22,11 @@ import 'tcp_client.dart' show LinkState;
 ///   设备→手机   6E400003-...   通知（Notify）
 ///
 /// 注意：ESP32-C3 只有 BLE 5.0，没有经典蓝牙（SPP），所以走 GATT。
+///
+/// 双端实现：
+/// - 安卓：flutter_blue_plus（协商 MTU 247）；
+/// - Windows：win_ble（WinRT 桥），写入按最小 MTU 保守分片（20 字节）。
+/// 两端的收包解析（[_onPacket] / [_drainBuffer]）、看门狗、重连逻辑完全共用。
 class BleClient {
   static const String serviceUuid = '6e400001-b5a3-f393-e0a9-e50e24dcca9e';
   static const String rxUuid = '6e400002-b5a3-f393-e0a9-e50e24dcca9e';
@@ -33,6 +42,15 @@ class BleClient {
   StreamSubscription<BluetoothConnectionState>? _connSub;
   Timer? _watchdog;
   Timer? _retryTimer;
+
+  // ── Windows 通道（win_ble）──
+  String? _winAddress;
+  bool _winWriteWithResponse = true;
+  StreamSubscription? _winValSub;
+  StreamSubscription<bool>? _winConnSub;
+
+  /// 当前设备显示名（双端统一在这里存，界面直接读）
+  String _name = '';
 
   /// 通知分片重组缓冲
   final List<int> _buf = <int>[];
@@ -72,22 +90,29 @@ class BleClient {
   LinkState get state => _state;
 
   /// 当前设备名（界面展示用）
-  String get deviceName {
-    final d = _device;
-    if (d == null) return '';
-    final p = d.platformName;
-    if (p.isNotEmpty) return p;
-    final a = d.advName;
-    if (a.isNotEmpty) return a;
-    return d.remoteId.str;
-  }
+  String get deviceName => _name;
 
   /// 连接指定设备。返回是否成功（失败会自动排队重连）。
-  Future<bool> connectTo(BluetoothDevice device) async {
+  ///
+  /// [device]：安卓为 flutter_blue_plus 的 BluetoothDevice，
+  /// Windows 为蓝牙地址字符串（见 [BleScanItem.device]）。
+  Future<bool> connectTo(Object device) async {
     _closing = false;
     _retryTimer?.cancel();
     await _teardown();
-    _device = device;
+    if (PlatformCap.isWindows) {
+      final addr = device as String;
+      _device = null;
+      _winAddress = addr;
+      _name = addr;
+    } else {
+      final d = device as BluetoothDevice;
+      _device = d;
+      _winAddress = null;
+      final p = d.platformName;
+      final a = d.advName;
+      _name = p.isNotEmpty ? p : (a.isNotEmpty ? a : d.remoteId.str);
+    }
     rxBytes.value = 0;
     rxFrames.value = 0;
     txStatus.value = '';
@@ -97,6 +122,7 @@ class BleClient {
   }
 
   Future<bool> _open() async {
+    if (PlatformCap.isWindows) return _openWindows();
     final device = _device;
     if (device == null) return false;
     _handlingLoss = false;
@@ -144,6 +170,100 @@ class BleClient {
         if (s == BluetoothConnectionState.disconnected && !_closing) {
           _handleLost();
         }
+      });
+
+      _lastRx = DateTime.now();
+      _attempt = 0;
+      _startWatchdog();
+      _emit(LinkState.connected);
+      return true;
+    } catch (e) {
+      lastError = '蓝牙连接失败：$e';
+      await _teardown();
+      _emit(LinkState.failed);
+      _scheduleRetry();
+      return false;
+    }
+  }
+
+  /// Windows 通道连接（win_ble / WinRT）
+  ///
+  /// 与安卓流程一一对应：连接 → 找服务 → 找两个特征 → 订阅通知 → 开看门狗。
+  Future<bool> _openWindows() async {
+    final addr = _winAddress;
+    if (addr == null) return false;
+    _handlingLoss = false;
+    lastError = '';
+    _buf.clear();
+    try {
+      await ensureWinBleReady();
+      await wb.WinBle.connect(addr).timeout(const Duration(seconds: 14));
+
+      final services = await wb.WinBle.discoverServices(
+        addr,
+        forceRefresh: true,
+      ).timeout(const Duration(seconds: 10));
+      final hasService = services.any((s) => s.toLowerCase() == serviceUuid);
+      if (!hasService) {
+        lastError =
+            '设备没有暴露约定的蓝牙服务（UART 6E400001…）。请确认固件已实现约定的 GATT 服务与两个特征。';
+        await _teardown();
+        _emit(LinkState.failed);
+        _scheduleRetry();
+        return false;
+      }
+
+      final chars = await wb.WinBle.discoverCharacteristics(
+        address: addr,
+        serviceId: serviceUuid,
+        forceRefresh: true,
+      ).timeout(const Duration(seconds: 10));
+      wb.BleCharacteristic? rx;
+      wb.BleCharacteristic? tx;
+      for (final c in chars) {
+        final u = c.uuid.toLowerCase();
+        if (u == rxUuid) rx = c;
+        if (u == txUuid) tx = c;
+      }
+      if (rx == null || tx == null) {
+        lastError =
+            '设备没有暴露约定的蓝牙特征（6E400002 写 / 6E400003 通知）。请核对固件 GATT 定义。';
+        await _teardown();
+        _emit(LinkState.failed);
+        _scheduleRetry();
+        return false;
+      }
+      // 优先用带响应写（固件侧 Write 回调）；只有无响应写时才退回无响应
+      _winWriteWithResponse =
+          rx.properties.write == true || rx.properties.writeWithoutResponse != true;
+
+      await wb.WinBle.subscribeToCharacteristic(
+        address: addr,
+        serviceId: serviceUuid,
+        characteristicId: txUuid,
+      ).timeout(const Duration(seconds: 10));
+
+      await _winValSub?.cancel();
+      _winValSub = wb.WinBle.characteristicValueStreamOf(
+        address: addr,
+        serviceId: serviceUuid,
+        characteristicId: txUuid,
+      ).listen(
+        (v) {
+          if (v is! List) return;
+          final bytes = <int>[];
+          for (final e in v) {
+            if (e is int) bytes.add(e);
+          }
+          if (bytes.isNotEmpty) _onPacket(bytes);
+        },
+        onError: (_) {},
+        cancelOnError: false,
+      );
+
+      await _winConnSub?.cancel();
+      _winConnSub = wb.WinBle.connectionStreamOf(addr).listen((connected) {
+        if (!connected && !_closing) _handleLost();
       });
 
       _lastRx = DateTime.now();
@@ -315,6 +435,7 @@ class BleClient {
   /// 返回是否成功写出。失败原因写入 [txStatus]，界面会据此提示，
   /// 不再默默吞掉，避免用户点按钮后毫无反应。
   Future<bool> send(String line) async {
+    if (PlatformCap.isWindows) return _sendWindows(line);
     final rx = _rx;
     final device = _device;
     if (rx == null || device == null) {
@@ -348,6 +469,40 @@ class BleClient {
     }
   }
 
+  /// Windows 通道发送指令（win_ble）
+  ///
+  /// 按最小 MTU（23 → 负载 20 字节）保守分片，任何固件端写法都能接住；
+  /// 指令最长也就 20 字节左右，通常一包发完。
+  Future<bool> _sendWindows(String line) async {
+    final addr = _winAddress;
+    if (addr == null || _state != LinkState.connected) {
+      txStatus.value = '指令未发送：蓝牙通道未就绪（设备可能已断开）';
+      return false;
+    }
+    try {
+      final bytes = utf8.encode('$line\n');
+      const step = 20;
+      for (var i = 0; i < bytes.length; i += step) {
+        final end = (i + step < bytes.length) ? i + step : bytes.length;
+        await wb.WinBle.write(
+          address: addr,
+          service: serviceUuid,
+          characteristic: rxUuid,
+          data: Uint8List.fromList(bytes.sublist(i, end)),
+          writeWithResponse: _winWriteWithResponse,
+        ).timeout(const Duration(seconds: 5));
+        if (end < bytes.length) {
+          await Future<void>.delayed(const Duration(milliseconds: 12));
+        }
+      }
+      txStatus.value = '已发送：$line';
+      return true;
+    } catch (e) {
+      txStatus.value = '发送失败：$e';
+      return false;
+    }
+  }
+
   void _startWatchdog() {
     _watchdog?.cancel();
     _watchdog = Timer.periodic(const Duration(seconds: 1), (_) {
@@ -367,6 +522,10 @@ class BleClient {
     _txSub = null;
     _connSub?.cancel();
     _connSub = null;
+    _winValSub?.cancel();
+    _winValSub = null;
+    _winConnSub?.cancel();
+    _winConnSub = null;
     _rx = null;
     _tx = null;
     _buf.clear();
@@ -375,7 +534,8 @@ class BleClient {
   }
 
   void _scheduleRetry() {
-    if (_closing || _device == null) return;
+    // Windows 通道没有 _device，用 _winAddress 判断是否有可重连的目标
+    if (_closing || (_device == null && _winAddress == null)) return;
     _retryTimer?.cancel();
     _attempt = (_attempt + 1).clamp(1, 3);
     _retryTimer = Timer(Duration(seconds: _attempt), () {
@@ -395,6 +555,10 @@ class BleClient {
     _txSub = null;
     await _connSub?.cancel();
     _connSub = null;
+    await _winValSub?.cancel();
+    _winValSub = null;
+    await _winConnSub?.cancel();
+    _winConnSub = null;
     _rx = null;
     _tx = null;
     _buf.clear();
@@ -408,11 +572,20 @@ class BleClient {
     await _teardown();
     final d = _device;
     _device = null;
+    final addr = _winAddress;
+    _winAddress = null;
     if (d != null) {
       try {
         await d.disconnect(timeout: 4);
       } catch (_) {
         // 未连接或系统已断开时会抛，忽略
+      }
+    }
+    if (addr != null) {
+      try {
+        await wb.WinBle.disconnect(addr).timeout(const Duration(seconds: 3));
+      } catch (_) {
+        // 未连接或桥程序已退出时会抛，忽略
       }
     }
     _emit(LinkState.idle);

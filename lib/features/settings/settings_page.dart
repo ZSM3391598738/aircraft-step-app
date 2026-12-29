@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../core/app_core.dart';
+import '../../core/platform_cap.dart';
 import '../../core/theme.dart';
 import '../../data/session_repo.dart';
 
@@ -157,17 +158,20 @@ class _SettingsPageState extends State<SettingsPage> {
               borderRadius: BorderRadius.circular(12),
               border: Border.all(color: AppColors.line),
             ),
-            child: const Column(
+            child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text('阶差检测仪 手机端', style: TextStyle(fontSize: 14)),
-                SizedBox(height: 6),
                 Text(
+                  PlatformCap.isWindows ? '阶差检测仪 电脑端' : '阶差检测仪 手机端',
+                  style: const TextStyle(fontSize: 14),
+                ),
+                const SizedBox(height: 6),
+                const Text(
                   '版本 1.0.0',
                   style: TextStyle(fontSize: 12, color: AppColors.textSub),
                 ),
-                SizedBox(height: 10),
-                Text(
+                const SizedBox(height: 10),
+                const Text(
                   '适配设备：ESP32C3 Dev Module（2.4G WiFi 直连 / 蓝牙 BLE）',
                   style: TextStyle(fontSize: 12, color: AppColors.textSub),
                 ),

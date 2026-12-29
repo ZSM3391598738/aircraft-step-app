@@ -84,7 +84,7 @@ class ReportService {
           pw.SizedBox(height: 4),
           pw.Center(
             child: pw.Text(
-              '智能 AI 阶差检测仪 · 手机端生成',
+              '智能 AI 阶差检测仪 · ${PlatformCap.isWindows ? '电脑端' : '手机端'}生成',
               style: const pw.TextStyle(fontSize: 9, color: PdfColors.grey700),
             ),
           ),
@@ -232,7 +232,7 @@ class ReportService {
           ),
           pw.SizedBox(height: 10),
           pw.Text(
-            '本报告由检测仪手机端自动生成，数据未经人工修改。',
+            '本报告由检测仪${PlatformCap.isWindows ? '电脑端' : '手机端'}自动生成，数据未经人工修改。',
             style: const pw.TextStyle(fontSize: 8, color: PdfColors.grey600),
           ),
         ],

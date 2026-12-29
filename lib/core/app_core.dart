@@ -1,5 +1,4 @@
 import 'package:flutter/foundation.dart';
-import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../data/models.dart';
@@ -11,7 +10,7 @@ import 'net/wifi_binder.dart';
 import 'platform_cap.dart';
 import 'proto/frame.dart';
 
-/// 手机与设备的两种连接方式
+/// App 与设备的两种连接方式（手机端与 Windows 电脑端一致）
 enum TransportMode {
   /// 2.4G WiFi 热点 + TCP
   wifi,
@@ -264,15 +263,13 @@ class AppCore {
     return null;
   }
 
-  /// 连接设备（蓝牙 BLE）
+  /// 连接设备（蓝牙 BLE），手机端与 Windows 电脑端都支持
   ///
   /// 蓝牙不需要连热点、也不占 WiFi，所以先断开 TCP 并解绑 WiFi 路由，
   /// 避免两套通道并存打架。
-  Future<String?> connectBle(BluetoothDevice device) async {
+  /// [device] 由 BleScanner 给出：安卓为 BluetoothDevice，Windows 为地址字符串。
+  Future<String?> connectBle(Object device) async {
     if (mockMode) await stopMock();
-    if (PlatformCap.isDesktop) {
-      return '电脑端蓝牙将在下一阶段支持，当前请使用 WiFi 连接';
-    }
     await tcp.disconnect();
     if (!PlatformCap.isDesktop) await WifiBinder.unbind();
     transport = TransportMode.ble;
@@ -283,7 +280,7 @@ class AppCore {
       final e = ble.lastError;
       return e.isNotEmpty
           ? e
-          : '蓝牙连接失败。请确认设备已上电、在手机 1 米内，然后重试';
+          : '蓝牙连接失败。请确认设备已上电、在 1 米内，然后重试';
     }
     return null;
   }
