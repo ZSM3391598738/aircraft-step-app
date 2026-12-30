@@ -23,9 +23,13 @@ dependencies:
   share_plus: ^10.1.4
   intl: ^0.19.0
   # 蓝牙 BLE（ESP32-C3 只有 BLE 5.0，没有经典蓝牙）
-  # 钉死 1.36.8：2.x 起加入了商业授权要求（15 人以上公司需付费），
-  # 且 1.36.8 不含 Windows 原生实现，不会影响已通过的电脑端构建。
+  # 安卓端钉死 1.36.8：2.x 起加入了商业授权要求（15 人以上公司需付费），
+  # 1.36.8 不含 Windows 原生实现，安卓端继续使用它。
   flutter_blue_plus: 1.36.8
+  # Windows 端 BLE：win_ble 是纯 Windows 包（自带 WinRT 桥程序 BLEServer.exe，
+  # 没有 Windows 原生编译步骤，不影响已通过的电脑端构建），
+  # 也不带任何安卓原生代码，安卓端仍走 flutter_blue_plus。
+  win_ble: 1.1.1
 
 dev_dependencies:
   flutter_test:
